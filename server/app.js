@@ -7,7 +7,7 @@ const {spawnSync} = require('child_process');
 const {
     HttpError, sendJson, sendText, readJson, resolveInside, serveFile, parseCookies, requestContext, setSecurityHeaders,
 } = require('./http');
-const {AuthStore, COOKIE_NAME, LoginLimiter} = require('./auth');
+const {AuthStore, COOKIE_NAME, LoginLimiter, ownerKey} = require('./auth');
 const {SettingsStore} = require('./settings');
 const {SourceStore} = require('./sources');
 const {JobManager} = require('./jobs');
@@ -85,6 +85,14 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
     const jobs = new JobManager();
     const sources = new SourceStore(dataDir, {settings, jobs});
     const pinLimiter = new LoginLimiter({maxFailures: 5});
+    // Inscriptions : 3 comptes par adresse IP, puis attente croissante (10 min → 24 h)
+    const signupLimiter = new LoginLimiter({maxFailures: 3, baseLockMs: 10 * 60 * 1000, maxLockMs: 24 * 60 * 60 * 1000});
+    const adoptOrphans = () => {
+        const admin = auth.primaryAdmin();
+        const count = admin ? sources.adoptOrphans(ownerKey(admin)) : 0;
+        if (count) console.log(`Sources existantes attribuées à « ${admin.username} » : ${count}`);
+    };
+    adoptOrphans();
     net.setConfiguredProxy(settings.get().httpProxy);
 
     const ffmpegPath = detectFfmpeg();
@@ -104,7 +112,7 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
             keys.push(key);
             return '([^/]+)';
         }) + '$');
-        routes.push({method, regex, keys, handler, auth: options.auth !== false, source: !!options.source});
+        routes.push({method, regex, keys, handler, auth: options.auth !== false, source: !!options.source, admin: !!options.admin});
     };
 
     const setCookie = (c, user, remember) => {
@@ -115,10 +123,14 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
     // Public
     route('GET', '/api/health', () => ({ok: true}), {auth: false});
 
+    const publicUser = (user) => ({username: user.username, admin: auth.isAdmin(user)});
+    const signupEnabled = () => auth.hasUsers() && settings.get().allowSignup !== false;
+
     route('GET', '/api/session', (c) => ({
         authenticated: !!c.user,
-        user: c.user ? {username: c.user.username} : null,
+        user: c.user ? publicUser(c.user) : null,
         setupRequired: !auth.hasUsers(),
+        signupEnabled: signupEnabled(),
         version,
     }), {auth: false});
 
@@ -139,7 +151,30 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
         }
         setCookie(c, user, true);
         console.log(`Compte administrateur créé : ${user.username}`);
-        return {success: true, user: {username: user.username}};
+        adoptOrphans();
+        return {success: true, user: publicUser(user)};
+    }, {auth: false});
+
+    // Création libre d'un compte (sans source) depuis la page de connexion
+    route('POST', '/api/register', async (c) => {
+        if (!auth.hasUsers()) throw new HttpError(409, 'Installation non terminée');
+        if (!signupEnabled()) throw new HttpError(403, 'La création de compte est désactivée');
+        const key = `signup:${c.ctx.ip}`;
+        const limit = signupLimiter.check(key);
+        if (!limit.allowed) {
+            throw new HttpError(429, `Trop de comptes créés, réessayez dans ${Math.ceil(limit.retryAfter / 60)} min`, {retryAfter: limit.retryAfter});
+        }
+        const {username, password} = await c.body();
+        let user;
+        try {
+            user = await auth.createUser(String(username || '').trim(), password, {role: 'user'});
+        } catch (err) {
+            throw new HttpError(400, err.message);
+        }
+        signupLimiter.fail(key);
+        setCookie(c, user, true);
+        console.log(`Nouveau compte : ${user.username} (depuis ${c.ctx.ip})`);
+        return {success: true, user: publicUser(user)};
     }, {auth: false});
 
     route('POST', '/api/login', async (c) => {
@@ -159,7 +194,7 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
         }
         keys.forEach((key) => auth.limiter.success(key));
         setCookie(c, user, !!remember);
-        return {success: true, user: {username: user.username}};
+        return {success: true, user: publicUser(user)};
     }, {auth: false});
 
     // Compte
@@ -187,7 +222,7 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
     });
 
     // Réglages et système
-    route('GET', '/api/settings', () => settings.get());
+    route('GET', '/api/settings', () => settings.get(), {admin: true});
 
     route('PUT', '/api/settings', async (c) => {
         let updated;
@@ -198,9 +233,13 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
         }
         net.setConfiguredProxy(updated.httpProxy);
         return updated;
-    });
+    }, {admin: true});
 
-    route('GET', '/api/system', async () => {
+    // Lectures en cours : toutes pour l'administrateur, les siennes pour les autres
+    const visibleStreams = (user) => playback.list()
+        .filter((s) => auth.isAdmin(user) || s.owner === ownerKey(user));
+
+    route('GET', '/api/system', async (c) => {
         const proxyInfo = await net.describeProxy('http://example.com/');
         return {
             version,
@@ -211,11 +250,14 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
             uptime: Math.round((Date.now() - startedAt) / 1000),
             publicUrl,
             proxy: {address: net.maskProxy(proxyInfo.proxy), source: proxyInfo.source},
-            streams: playback.list(),
+            streams: visibleStreams(c.user),
         };
     });
 
-    route('DELETE', '/api/streams/:id', (c) => ({success: playback.stop(c.params.id)}));
+    route('DELETE', '/api/streams/:id', (c) => {
+        if (!visibleStreams(c.user).some((s) => s.id === c.params.id)) return {success: false};
+        return {success: playback.stop(c.params.id)};
+    });
 
     route('GET', '/api/qr', async (c) => {
         const text = String(c.url.searchParams.get('text') || '').slice(0, 500);
@@ -230,11 +272,11 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
     });
 
     // Sources
-    route('GET', '/api/sources', () => sources.list());
+    route('GET', '/api/sources', (c) => sources.list(ownerKey(c.user)));
 
     route('POST', '/api/sources', async (c) => {
         try {
-            const {source, job} = sources.create(await c.body());
+            const {source, job} = sources.create(await c.body(), ownerKey(c.user));
             return {success: true, source, jobId: job?.id || null};
         } catch (err) {
             throw new HttpError(400, err.message);
@@ -312,6 +354,8 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
                 source: c.source.name,
                 client: c.ctx.ip,
                 device: deviceLabel(c.req.headers['user-agent']),
+                owner: ownerKey(c.user),
+                user: c.user.username,
             },
         });
         if (!String(key).startsWith('ep:')) sources.addHistory(c.source, String(key));
@@ -359,6 +403,7 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
         }
 
         if (r.auth && !session) throw new HttpError(401, 'Non connecté', {unauthorized: true});
+        if (r.admin && !auth.isAdmin(session.user)) throw new HttpError(403, 'Réservé à l\'administrateur');
 
         // Session prolongée tant que l'appareil est utilisé
         if (session?.remember && session.expires - Date.now() < auth.sessionMs / 2) {
@@ -383,7 +428,8 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
 
         if (r.source) {
             c.source = sources.get(params.id);
-            if (!c.source) throw new HttpError(404, 'Source introuvable');
+            // La source d'un autre compte est traitée comme inexistante
+            if (!c.source || c.source.owner !== ownerKey(session.user)) throw new HttpError(404, 'Source introuvable');
             if (c.source.pinHash || c.source.legacyPin) {
                 const limitKey = `${ctx.ip}|${c.source.id}`;
                 const limit = pinLimiter.check(limitKey);

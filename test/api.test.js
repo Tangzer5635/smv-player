@@ -236,6 +236,47 @@ test('SMV Player : parcours complet de l\'API', {skip: !media && 'ffmpeg absent'
         assert.equal(vendor.status, 200);
     });
 
+    await t.test('comptes : inscription libre, sources séparées, réglages réservés à l\'admin', async () => {
+        let res = await client(smv.url).get('/api/session');
+        assert.equal(res.data.signupEnabled, true);
+
+        const bob = client(smv.url);
+        res = await bob.post('/api/register', {username: 'bob', password: 'court'});
+        assert.equal(res.status, 400, 'mot de passe trop court');
+        res = await bob.post('/api/register', {username: 'Admin', password: 'motdepasse'});
+        assert.equal(res.status, 400, 'identifiant déjà pris');
+        res = await bob.post('/api/register', {username: 'bob', password: 'motdepasse'});
+        assert.equal(res.status, 200);
+        assert.equal(res.data.user.admin, false);
+
+        res = await bob.get('/api/session');
+        assert.deepEqual(res.data.user, {username: 'bob', admin: false});
+        res = await bob.get('/api/sources');
+        assert.deepEqual(res.data, [], 'nouveau compte sans source');
+        res = await bob.get(`/api/sources/${sourceId}/library`);
+        assert.equal(res.status, 404, 'source d\'un autre compte invisible');
+        res = await bob.del(`/api/sources/${sourceId}`);
+        assert.equal(res.status, 404);
+        res = await bob.get('/api/settings');
+        assert.equal(res.status, 403);
+        res = await bob.put('/api/settings', {allowSignup: true});
+        assert.equal(res.status, 403);
+
+        res = await bob.post('/api/sources', {type: 'm3u', name: 'Liste Bob', m3uContent: '#EXTM3U\n#EXTINF:-1,Chaîne\nhttp://exemple.test/1.ts\n'});
+        assert.equal(res.status, 200, JSON.stringify(res.data));
+        assert.equal((await bob.get('/api/sources')).data.length, 1);
+        assert.ok(!(await api.get('/api/sources')).data.some((s) => s.name === 'Liste Bob'), 'invisible pour l\'admin');
+        assert.ok((await api.get('/api/sources')).data.some((s) => s.id === sourceId), 'admin garde ses sources');
+
+        res = await api.get('/api/session');
+        assert.equal(res.data.user.admin, true);
+        res = await api.put('/api/settings', {allowSignup: false});
+        assert.equal(res.data.allowSignup, false);
+        res = await client(smv.url).post('/api/register', {username: 'carol', password: 'motdepasse'});
+        assert.equal(res.status, 403, 'inscription désactivée');
+        await api.put('/api/settings', {allowSignup: true});
+    });
+
     await t.test('déconnexion de tous les appareils', async () => {
         await api.post('/api/account/logout-all');
         const res = await api.get('/api/sources');

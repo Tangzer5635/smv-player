@@ -176,7 +176,7 @@ async function boot() {
     }
     if (!session.authenticated) {
         player.stop();
-        renderAuth(app, {setupRequired: session.setupRequired, onDone: () => boot()});
+        renderAuth(app, {setupRequired: session.setupRequired, signupEnabled: session.signupEnabled, onDone: () => boot()});
         return;
     }
     state.user = session.user;
@@ -208,7 +208,9 @@ window.addEventListener('hashchange', () => {
 window.addEventListener('smv:unauthorized', () => {
     player.stop();
     closeTheater();
-    renderAuth(app, {setupRequired: false, onDone: () => boot()});
+    api.session()
+        .catch(() => ({}))
+        .then((session) => renderAuth(app, {setupRequired: false, signupEnabled: !!session.signupEnabled, onDone: () => boot()}));
 });
 
 document.addEventListener('keydown', (e) => {

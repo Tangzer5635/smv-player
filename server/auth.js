@@ -47,6 +47,11 @@ function validateCredentials(username, password) {
     }
 }
 
+// Clé de propriétaire d'une source (identifiants insensibles à la casse)
+function ownerKey(user) {
+    return String(user?.username || user || '').toLowerCase();
+}
+
 // ── Limitation des tentatives ────────────────────────────────────────────────
 class LoginLimiter {
     constructor({maxFailures = 5, baseLockMs = 60 * 1000, maxLockMs = 30 * 60 * 1000} = {}) {
@@ -148,12 +153,14 @@ class AuthStore {
         return this.users.find((u) => u.username.toLowerCase() === wanted) || null;
     }
 
-    async createUser(username, password) {
+    // Le premier compte est administrateur ; les suivants sont de simples utilisateurs
+    async createUser(username, password, {role} = {}) {
         validateCredentials(username, password);
         if (this.find(username)) throw new Error('Ce compte existe déjà');
         const user = {
             username: String(username),
             password: await hashPassword(String(password)),
+            role: role || (this.users.length ? 'user' : 'admin'),
             version: 1,
             createdAt: new Date().toISOString(),
         };
@@ -186,6 +193,26 @@ class AuthStore {
         validateCredentials(user.username, password);
         user.password = await hashPassword(String(password));
         user.version = (user.version || 1) + 1;
+        this.save();
+        return user;
+    }
+
+    // Comptes créés avant la gestion des rôles (sans « role ») : administrateurs
+    isAdmin(user) {
+        return !!user && (user.role || 'admin') === 'admin';
+    }
+
+    // Administrateur principal : propriétaire des sources créées avant les comptes multiples
+    primaryAdmin() {
+        this.reload();
+        return this.users.find((u) => this.isAdmin(u)) || null;
+    }
+
+    setRole(username, role) {
+        const user = this.find(username);
+        if (!user) throw new Error(`Compte « ${username} » introuvable`);
+        if (!['admin', 'user'].includes(role)) throw new Error('Rôle invalide (admin ou user)');
+        user.role = role;
         this.save();
         return user;
     }
@@ -245,4 +272,4 @@ class AuthStore {
     }
 }
 
-module.exports = {AuthStore, LoginLimiter, COOKIE_NAME, hashPassword, checkPassword};
+module.exports = {AuthStore, ownerKey, LoginLimiter, COOKIE_NAME, hashPassword, checkPassword};

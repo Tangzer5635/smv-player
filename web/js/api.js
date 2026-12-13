@@ -81,6 +81,7 @@ export const api = {
     session: () => request('GET', '/api/session'),
     login: (username, password, remember) => request('POST', '/api/login', {username, password, remember}),
     setup: (code, username, password) => request('POST', '/api/setup', {code, username, password}),
+    register: (username, password) => request('POST', '/api/register', {username, password}),
     logout: () => request('POST', '/api/logout', {}),
     logoutAll: () => request('POST', '/api/account/logout-all', {}),
     changePassword: (current, next) => request('POST', '/api/account/password', {current, next}),

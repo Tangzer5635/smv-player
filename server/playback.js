@@ -615,6 +615,8 @@ class PlaybackManager {
                 source: s.meta.source || '',
                 client: s.meta.client || '',
                 device: s.meta.device || '',
+                owner: s.meta.owner || '',
+                user: s.meta.user || '',
                 contentType: s.contentType,
                 quality: s.quality,
                 transcoding: !!(s.hls && !s.hls.killed),

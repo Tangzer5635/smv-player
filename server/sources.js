@@ -230,8 +230,20 @@ class SourceStore {
         };
     }
 
-    list() {
-        return this.sources.map((s) => this.summary(s));
+    // Sources d'un compte (owner = identifiant en minuscules)
+    list(owner) {
+        return this.sources.filter((s) => s.owner === owner).map((s) => this.summary(s));
+    }
+
+    // Sources antérieures aux comptes multiples : attribuées à l'administrateur
+    adoptOrphans(owner) {
+        if (!owner) return 0;
+        const orphans = this.sources.filter((s) => !s.owner);
+        orphans.forEach((s) => {
+            s.owner = owner;
+        });
+        if (orphans.length) this.scheduleSave();
+        return orphans.length;
     }
 
     async checkPin(source, pin) {
@@ -251,7 +263,7 @@ class SourceStore {
         }
     }
 
-    create(input) {
+    create(input, owner) {
         const type = input.type === 'm3u' ? 'm3u' : 'stalker';
         const data = {...input, type, name: String(input.name || '').trim()};
         this.validateInput(data);
@@ -260,9 +272,10 @@ class SourceStore {
         const now = new Date().toISOString();
         const source = {
             id: newId(),
+            owner: String(owner || ''),
             name: data.name.slice(0, 80),
             type,
-            color: COLORS[this.sources.length % COLORS.length],
+            color: COLORS[this.sources.filter((s) => s.owner === owner).length % COLORS.length],
             pinHash: null,
             portalUrl: type === 'stalker' ? String(data.portalUrl).trim() : '',
             mac: type === 'stalker' ? String(data.mac).toUpperCase() : '',

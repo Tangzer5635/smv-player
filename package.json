@@ -1,6 +1,6 @@
 {
   "name": "smv-player",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "description": "SMV Player — lecteur IPTV (Stalker / M3U) auto-hébergé : serveur Node + interface web, HTTPS, Docker, Raspberry Pi",
   "main": "server/index.js",
   "private": true,

@@ -3,6 +3,7 @@
  *
  *   node server/admin.js reset-password <identifiant> <nouveau-mot-de-passe>
  *   node server/admin.js list-users
+ *   node server/admin.js set-role <identifiant> admin|user
  *
  * Avec Docker :
  *   docker compose exec smv node server/admin.js reset-password admin 'nouveau mot de passe'
@@ -29,8 +30,13 @@ if (process.getuid?.() === 0) {
 async function main() {
     const auth = new AuthStore(dataDir);
     if (command === 'list-users') {
-        auth.users.forEach((u) => console.log(`${u.username} (créé le ${u.createdAt})`));
+        auth.users.forEach((u) => console.log(`${u.username} — ${auth.isAdmin(u) ? 'admin' : 'utilisateur'} (créé le ${u.createdAt})`));
         if (!auth.users.length) console.log('Aucun compte : le code d\'installation s\'affiche au démarrage du serveur.');
+        return;
+    }
+    if (command === 'set-role' && username && password) {
+        auth.setRole(username, password);
+        console.log(`« ${username} » est maintenant ${password === 'admin' ? 'administrateur' : 'utilisateur'}.`);
         return;
     }
     if (command === 'reset-password' && username && password) {
@@ -46,6 +52,7 @@ async function main() {
     console.log('Usage :');
     console.log('  node server/admin.js reset-password <identifiant> <nouveau-mot-de-passe>');
     console.log('  node server/admin.js list-users');
+    console.log('  node server/admin.js set-role <identifiant> admin|user');
     process.exitCode = 1;
 }
 

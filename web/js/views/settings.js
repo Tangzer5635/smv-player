@@ -31,6 +31,7 @@ function sourceStatus(s) {
 
 export function renderSettings(root, ctx) {
     let systemTimer = null;
+    const isAdmin = !!state.user?.admin;
 
     render(root, html`<div class="view-pad"><div class="settings">
         <section class="panel">
@@ -58,6 +59,12 @@ export function renderSettings(root, ctx) {
             </div>
         </section>
 
+        ${isAdmin ? html`<section class="panel">
+            <h2>${icon('user')} Comptes</h2>
+            <p class="hint">Chaque compte a ses propres sources, favoris et historique.</p>
+            <label class="check"><input type="checkbox" data-allow-signup> Autoriser la création de compte depuis la page de connexion</label>
+        </section>
+
         <section class="panel">
             <h2>${icon('globe')} Réseau IPTV</h2>
             <p class="hint">Réglages du serveur, communs à tous les appareils.</p>
@@ -81,7 +88,7 @@ export function renderSettings(root, ctx) {
                 <div class="error-text" data-error></div>
                 <button class="btn btn-primary">Enregistrer</button>
             </form>
-        </section>
+        </section>` : ''}
 
         <section class="panel">
             <h2>${icon('phone')} Installer sur iPhone</h2>
@@ -97,7 +104,7 @@ export function renderSettings(root, ctx) {
 
         <section class="panel">
             <h2>${icon('user')} Compte</h2>
-            <p class="hint">Connecté en tant que <strong>${state.user?.username || ''}</strong>.</p>
+            <p class="hint">Connecté en tant que <strong>${state.user?.username || ''}</strong>${isAdmin ? ' (administrateur)' : ''}.</p>
             <form data-password>
                 <div class="grid-2">
                     <label class="field"><span>Mot de passe actuel</span><input class="input" name="current" type="password" autocomplete="current-password" required></label>
@@ -162,7 +169,7 @@ export function renderSettings(root, ctx) {
                     <div class="stream-row">
                         <div class="info">
                             <div><strong>${s.title}</strong> ${s.transcoding ? html`<span class="badge badge-accent">${s.quality === 'source' ? 'transcodé' : s.quality}</span>` : ''}</div>
-                            <div class="meta">${s.device} · ${s.client} · ${s.source} · ${formatBytes(s.bytes)} · ${timeAgo(s.startedAt)}</div>
+                            <div class="meta">${isAdmin && s.user ? `${s.user} · ` : ''}${s.device} · ${s.client} · ${s.source} · ${formatBytes(s.bytes)} · ${timeAgo(s.startedAt)}</div>
                         </div>
                         <button class="btn btn-sm" data-stop="${s.id}">Arrêter</button>
                     </div>`) : html`<p class="hint" style="margin:0">Aucune lecture en cours.</p>`}`);
@@ -172,10 +179,13 @@ export function renderSettings(root, ctx) {
     }
 
     async function loadNetwork() {
+        if (!isAdmin) return;
         try {
             const settings = await api.settings();
             const form = $('[data-network]', root);
             for (const [k, v] of Object.entries(settings)) if (form[k]) form[k].value = v ?? '';
+            const signup = $('[data-allow-signup]', root);
+            if (signup) signup.checked = settings.allowSignup !== false;
         } catch (_) {
         }
     }
@@ -245,7 +255,17 @@ export function renderSettings(root, ctx) {
         }
     });
 
-    $('[data-network]', root).addEventListener('submit', async (e) => {
+    $('[data-allow-signup]', root)?.addEventListener('change', async (e) => {
+        try {
+            await api.saveSettings({allowSignup: e.target.checked});
+            toast(e.target.checked ? 'Création de compte autorisée' : 'Création de compte désactivée', {type: 'ok'});
+        } catch (err) {
+            e.target.checked = !e.target.checked;
+            toast(err.message, {type: 'error'});
+        }
+    });
+
+    $('[data-network]', root)?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const form = e.target;
         const error = $('[data-error]', form);

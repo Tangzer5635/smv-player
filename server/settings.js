@@ -17,6 +17,8 @@ const DEFAULT_SETTINGS = {
     httpProxy: '',
     // Vidéo copiée telle quelle (rapide) ou toujours réencodée en H.264 (compatibilité)
     hlsVideoMode: 'copy',
+    // Création de compte libre depuis la page de connexion
+    allowSignup: true,
 };
 
 const FIELDS = Object.keys(DEFAULT_SETTINGS);
@@ -43,6 +45,7 @@ class SettingsStore {
         clean.headerFields = String(clean.headerFields || '').slice(0, 2000);
         clean.hlsVideoMode = clean.hlsVideoMode === 'h264' ? 'h264' : 'copy';
         clean.httpProxy = String(clean.httpProxy || '');
+        clean.allowSignup = clean.allowSignup !== false;
         return clean;
     }
 
