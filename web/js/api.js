@@ -100,7 +100,7 @@ export const api = {
     deleteSource: (id) => request('DELETE', `/api/sources/${enc(id)}`),
     refreshSource: (id) => request('POST', `/api/sources/${enc(id)}/refresh`, {}),
     unlock: (id) => request('POST', `/api/sources/${enc(id)}/unlock`, {}),
-    library: (id) => request('GET', `/api/sources/${enc(id)}/library`),
+    library: (id, since) => request('GET', `/api/sources/${enc(id)}/library${since ? `?since=${enc(since)}` : ''}`),
     setFavorites: (id, keys) => request('PUT', `/api/sources/${enc(id)}/favorites`, {keys}),
     episodes: (id, seriesKey) => request('GET', `/api/sources/${enc(id)}/episodes?series=${enc(seriesKey)}`),
     epg: (id, key) => request('GET', `/api/sources/${enc(id)}/epg?key=${enc(key)}`),

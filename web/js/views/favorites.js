@@ -1,7 +1,7 @@
 import {html, logoImg, render, timeAgo} from '../dom.js';
 import {icon} from '../icons.js';
 import {isFavorite, item, state, subscribe} from '../store.js';
-import {openDetail, posterCard} from './catalog.js';
+import {bindEpisodePrefetch, openDetail, posterCard} from './catalog.js';
 
 function channelRow(ch, extra = '') {
     return html`<div class="channel" data-live="${ch.key}" role="button" tabindex="0">
@@ -48,6 +48,7 @@ export function renderFavorites(root, ctx) {
         </div>`);
     }
 
+    bindEpisodePrefetch(root);
     root.addEventListener('click', (e) => {
         const liveRow = e.target.closest('[data-live]');
         if (liveRow) {

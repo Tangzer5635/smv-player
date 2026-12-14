@@ -2,7 +2,7 @@ import {api, pins} from '../api.js';
 import {$, askPin, confirmDialog, formatBytes, html, render, timeAgo, toast} from '../dom.js';
 import {icon} from '../icons.js';
 import {QUALITIES} from '../player.js';
-import {loadSources, prefs, savePrefs, selectInitialSource, selectSource, state, subscribe} from '../store.js';
+import {clearLibraryCache, loadSources, prefs, savePrefs, selectInitialSource, selectSource, state, subscribe} from '../store.js';
 import {openSourceForm, refreshSource} from './source-form.js';
 
 const PROXY_SOURCES = {config: 'paramètres', env: 'variables d\'environnement', system: 'proxy système'};
@@ -217,14 +217,14 @@ export function renderSettings(root, ctx) {
         }
         if (e.target.closest('[data-logout]')) {
             ctx.player.stop();
-            await api.logout().catch(() => null);
+            await Promise.all([api.logout().catch(() => null), clearLibraryCache()]);
             location.reload();
             return;
         }
         if (e.target.closest('[data-logout-all]')) {
             if (!(await confirmDialog('Tous les appareils connectés (y compris celui-ci) devront se reconnecter.', {confirmLabel: 'Déconnecter partout'}))) return;
             ctx.player.stop();
-            await api.logoutAll().catch(() => null);
+            await Promise.all([api.logoutAll().catch(() => null), clearLibraryCache()]);
             location.reload();
             return;
         }

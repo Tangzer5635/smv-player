@@ -16,7 +16,11 @@ const {readJsonFile, writeJsonFileSync} = require('./utils');
 
 const COLORS = ['#7c5cff', '#00b894', '#e17055', '#0984e3', '#e84393', '#fdcb6e'];
 const HISTORY_MAX = 30;
+// Épisodes : frais pendant 1 h, puis servis tout de suite (et rafraîchis en arrière-plan) jusqu'à 24 h
 const EPISODE_CACHE_MS = 60 * 60 * 1000;
+const EPISODE_STALE_MS = 24 * 60 * 60 * 1000;
+const EPISODE_CACHE_MAX = 2000;
+const PREFETCH_MAX = 40;
 const EPG_CACHE_MS = 3 * 60 * 1000;
 const M3U_LIMIT = 200 * 1024 * 1024;
 
@@ -161,6 +165,7 @@ class SourceStore {
         this.sources = this.load(dataDir);
         this.saveTimer = null;
         this.episodeCache = new Map();
+        this.episodeInflight = new Map();
         this.epgCache = new Map();
         this.runningJobs = new Map();
     }
@@ -430,7 +435,20 @@ class SourceStore {
         this.scheduleSave();
     }
 
-    library(source) {
+    // since : date de la bibliothèque déjà en cache dans le navigateur. Si elle n'a pas
+    // changé, seuls favoris et historique sont renvoyés (évite de retransférer
+    // plusieurs Mo à chaque ouverture de l'application).
+    library(source, since = null) {
+        this.prefetchFavoriteEpisodes(source);
+        if (since && source.libraryUpdatedAt && since === source.libraryUpdatedAt) {
+            return {
+                sourceId: source.id,
+                libraryUpdatedAt: source.libraryUpdatedAt,
+                unchanged: true,
+                favorites: source.favorites,
+                history: source.history,
+            };
+        }
         const live = [];
         const vod = [];
         const series = [];
@@ -440,6 +458,7 @@ class SourceStore {
         }
         return {
             sourceId: source.id,
+            libraryUpdatedAt: source.libraryUpdatedAt || null,
             live,
             vod,
             series,
@@ -452,6 +471,7 @@ class SourceStore {
         const valid = new Set(source.items.map((i) => i.key));
         source.favorites = [...new Set((keys || []).map(String))].filter((k) => valid.has(k)).slice(0, 5000);
         this.scheduleSave();
+        this.prefetchFavoriteEpisodes(source);
         return source.favorites;
     }
 
@@ -481,26 +501,76 @@ class SourceStore {
         if (!series) throw new Error('Série introuvable');
         const cacheKey = `${source.id}|${seriesKey}`;
         const cached = this.episodeCache.get(cacheKey);
-        if (cached && Date.now() - cached.at < EPISODE_CACHE_MS) return cached.episodes;
+        const age = cached ? Date.now() - cached.at : Infinity;
+        if (age < EPISODE_CACHE_MS) return cached.episodes;
+        if (age < EPISODE_STALE_MS) {
+            this.fetchEpisodes(source, series, cacheKey).catch(() => null);
+            return cached.episodes;
+        }
+        return this.fetchEpisodes(source, series, cacheKey);
+    }
 
-        const session = this.stalkerSessionFor(source);
-        const res = await stalker.seriesEpisodes({
-            serverBase: session.serverBase,
-            mac: session.mac,
-            token: session.token,
-            seriesId: series.seriesId,
-            stalkerHeadersJson: session.stalkerHeaders,
-            userAgent: this.settings.get().userAgent,
+    // Une seule requête au portail par série, même si plusieurs appareils la demandent
+    fetchEpisodes(source, series, cacheKey) {
+        const running = this.episodeInflight.get(cacheKey);
+        if (running) return running;
+        const libraryAt = source.libraryUpdatedAt;
+        const promise = (async () => {
+            const session = this.stalkerSessionFor(source);
+            const res = await stalker.seriesEpisodes({
+                serverBase: session.serverBase,
+                mac: session.mac,
+                seriesId: series.seriesId,
+                stalkerHeadersJson: session.stalkerHeaders,
+                userAgent: this.settings.get().userAgent,
+            });
+            this.rememberToken(source, res.token);
+            const episodes = res.episodes.map((e) => ({
+                ...e,
+                key: `ep:${encodeURIComponent(series.id)}:${encodeURIComponent(e.id)}`,
+                cmd: e.cmd || series.cmd,
+                logo: e.logo || series.logo,
+            }));
+            // Bibliothèque rechargée entre-temps : ne pas remettre d'anciens épisodes en cache
+            if (source.libraryUpdatedAt === libraryAt) {
+                this.episodeCache.delete(cacheKey);
+                this.episodeCache.set(cacheKey, {episodes, at: Date.now()});
+                if (this.episodeCache.size > EPISODE_CACHE_MAX) this.episodeCache.delete(this.episodeCache.keys().next().value);
+            }
+            return episodes;
+        })().finally(() => {
+            this.episodeInflight.delete(cacheKey);
         });
-        this.rememberToken(source, res.token);
-        const episodes = res.episodes.map((e) => ({
-            ...e,
-            key: `ep:${encodeURIComponent(series.id)}:${encodeURIComponent(e.id)}`,
-            cmd: e.cmd || series.cmd,
-            logo: e.logo || series.logo,
-        }));
-        this.episodeCache.set(cacheKey, {episodes, at: Date.now()});
-        return episodes;
+        this.episodeInflight.set(cacheKey, promise);
+        return promise;
+    }
+
+    // Prépare en arrière-plan les épisodes des séries favorites : leur fiche s'ouvre sans attente
+    prefetchFavoriteEpisodes(source) {
+        if (source.type !== 'stalker' || source.status === 'loading') return;
+        const keys = source.favorites
+            .filter((k) => k.startsWith('series:'))
+            .filter((k) => {
+                const cached = this.episodeCache.get(`${source.id}|${k}`);
+                return !cached || Date.now() - cached.at >= EPISODE_CACHE_MS;
+            })
+            .slice(0, PREFETCH_MAX);
+        if (!keys.length) return;
+        (async () => {
+            // Deux à la fois pour ne pas gêner la navigation ni la lecture
+            const queue = [...keys];
+            const worker = async () => {
+                while (queue.length) {
+                    const key = queue.shift();
+                    try {
+                        await this.episodes(source, key);
+                    } catch (err) {
+                        console.warn(`Préchargement des épisodes (${key}) :`, err.message);
+                    }
+                }
+            };
+            await Promise.all([worker(), worker()]);
+        })();
     }
 
     publicEpisodes(episodes) {
@@ -539,7 +609,6 @@ class SourceStore {
             const res = await stalker.getStream({
                 serverBase: session.serverBase,
                 mac: session.mac,
-                token: session.token,
                 cmd,
                 stalkerHeadersJson: session.stalkerHeaders,
                 contentType: item.contentType,
@@ -579,7 +648,6 @@ class SourceStore {
             programmes = await stalker.shortEpg({
                 serverBase: session.serverBase,
                 mac: session.mac,
-                token: session.token,
                 stalkerHeadersJson: session.stalkerHeaders,
                 userAgent: this.settings.get().userAgent,
                 channelId: item.id,

@@ -64,11 +64,69 @@ export async function loadSources() {
     return state.sources;
 }
 
+// ── Cache local de la bibliothèque (IndexedDB) ──────────────────────────────
+// Une grosse source pèse plusieurs Mo : elle n'est retéléchargée que si elle a été
+// rechargée sur le serveur, sinon seuls favoris et historique sont demandés.
+const DB_NAME = 'smv';
+const DB_STORE = 'libraries';
+let dbPromise = null;
+
+function openDb() {
+    if (!dbPromise) {
+        dbPromise = new Promise((resolve, reject) => {
+            if (!('indexedDB' in window)) return reject(new Error('IndexedDB indisponible'));
+            const req = indexedDB.open(DB_NAME, 1);
+            req.onupgradeneeded = () => req.result.createObjectStore(DB_STORE);
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+        }).catch((err) => {
+            dbPromise = null;
+            throw err;
+        });
+    }
+    return dbPromise;
+}
+
+async function dbRun(mode, fn) {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(DB_STORE, mode);
+        const req = fn(tx.objectStore(DB_STORE));
+        tx.oncomplete = () => resolve(req?.result);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+    });
+}
+
+const cacheKey = (sourceId) => `${state.user?.username || ''}|${sourceId}`;
+
+function readCachedLibrary(sourceId) {
+    return dbRun('readonly', (store) => store.get(cacheKey(sourceId))).catch(() => null);
+}
+
+function writeCachedLibrary(library) {
+    if (!library?.libraryUpdatedAt) return;
+    const {live, vod, series, libraryUpdatedAt, sourceId} = library;
+    dbRun('readwrite', (store) => store.put({sourceId, libraryUpdatedAt, live, vod, series}, cacheKey(sourceId))).catch(() => null);
+}
+
+export function clearLibraryCache() {
+    return dbRun('readwrite', (store) => store.clear()).catch(() => null);
+}
+
 // Bibliothèque protégée par PIN : demande le code tant qu'il est faux (3 essais)
 async function fetchLibrary(source) {
+    const cached = source.libraryUpdatedAt ? await readCachedLibrary(source.id) : null;
+    const since = cached && cached.libraryUpdatedAt === source.libraryUpdatedAt ? cached.libraryUpdatedAt : null;
     for (let attempt = 0; attempt < 4; attempt++) {
         try {
-            return await api.library(source.id);
+            const library = await api.library(source.id, since);
+            if (library?.unchanged && cached) {
+                return {...cached, favorites: library.favorites, history: library.history};
+            }
+            if (library?.unchanged) return await api.library(source.id);
+            writeCachedLibrary(library);
+            return library;
         } catch (err) {
             if (err.status !== 403 || !err.data.pinRequired) throw err;
             if (pins.get(source.id)) {

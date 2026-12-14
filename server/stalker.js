@@ -1,5 +1,5 @@
 const axios = require('axios');
-const {axiosNetOptions} = require('./net');
+const {axiosNetOptions, resolveProxy} = require('./net');
 
 // ── Helpers partagés ─────────────────────────────────────────────────────────
 
@@ -51,32 +51,90 @@ function absoluteImage(value, serverBase) {
     }
 }
 
-/**
- * Charge toutes les pages d'une liste Stalker (itv, vod, series).
- * Retourne un tableau d'items bruts.
- */
-async function fetchAllPages(axiosInst, serverBase, type, genreId, stalkerHeaders, token, labelForLog, onPage) {
-    const items = [];
-    let page = 1;
-    while (true) {
-        try {
-            const url = `${serverBase}/portal.php?action=get_ordered_list&type=${type}&genre=${genreId}&fav=0&sortby=number&p=${page}&JsHttpRequest=1-xml`;
-            const res = await axiosInst.get(url, {
-                headers: {...stalkerHeaders, Authorization: `Bearer ${token}`},
+// ── Requêtes parallèles ──────────────────────────────────────────────────────
+// Les portails renvoient de petites pages (souvent 14 éléments) : les charger une
+// par une rendait le chargement d'une source et des épisodes très lent. Les pages
+// et catégories sont désormais demandées en parallèle, dans une limite raisonnable
+// pour ne pas se faire bloquer par le portail (SMV_PORTAL_CONCURRENCY, 6 par défaut).
+const PORTAL_CONCURRENCY = Math.min(16, Math.max(1, Number.parseInt(process.env.SMV_PORTAL_CONCURRENCY, 10) || 6));
+const MAX_PAGES = 5000;
+
+function createLimiter(max = PORTAL_CONCURRENCY) {
+    let active = 0;
+    const queue = [];
+    const next = () => {
+        if (active >= max || !queue.length) return;
+        active++;
+        const {fn, resolve, reject} = queue.shift();
+        Promise.resolve()
+            .then(fn)
+            .then(resolve, reject)
+            .finally(() => {
+                active--;
+                next();
             });
-            const data = res.data?.js?.data;
-            const total = res.data?.js?.total_items || 0;
-            if (!data || !data.length) break;
-            items.push(...data);
-            console.log(`  ${labelForLog} p${page}: ${data.length} | total: ${total}`);
-            onPage?.(data.length);
-            if (items.length >= total) break;
-            page++;
-        } catch (e) {
-            console.warn(`⚠️ Erreur ${labelForLog} page ${page}:`, e.message);
-            break;
+    };
+    return (fn) => new Promise((resolve, reject) => {
+        queue.push({fn, resolve, reject});
+        next();
+    });
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Une nouvelle tentative pour les erreurs passagères (portail surchargé, coupure)
+async function withRetry(fn, retries = 1) {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return await fn();
+        } catch (err) {
+            if (attempt >= retries) throw err;
+            await sleep(400 * (attempt + 1));
         }
     }
+}
+
+/**
+ * Charge toutes les pages d'une liste Stalker : la première donne le total et la
+ * taille des pages, les suivantes sont demandées en parallèle.
+ * get(url) : requête limitée (createLimiter) renvoyant la réponse axios.
+ */
+async function fetchPages(get, buildUrl, labelForLog, onPage) {
+    const readPage = async (page) => {
+        const res = await withRetry(() => get(buildUrl(page)));
+        const data = res.data?.js?.data;
+        return {data: Array.isArray(data) ? data : [], total: Number(res.data?.js?.total_items) || 0};
+    };
+
+    let first;
+    try {
+        first = await readPage(1);
+    } catch (e) {
+        console.warn(`⚠️ Erreur ${labelForLog} page 1:`, e.message);
+        return [];
+    }
+    if (!first.data.length) return [];
+    onPage?.(first.data.length);
+
+    const pageSize = first.data.length;
+    const lastPage = Math.min(MAX_PAGES, Math.ceil(first.total / pageSize));
+    const pages = [first.data];
+    if (lastPage > 1) {
+        const rest = await Promise.all(Array.from({length: lastPage - 1}, (_, i) => i + 2).map((page) =>
+            readPage(page)
+                .then(({data}) => {
+                    onPage?.(data.length);
+                    return data;
+                })
+                .catch((e) => {
+                    console.warn(`⚠️ Erreur ${labelForLog} page ${page}:`, e.message);
+                    return [];
+                })));
+        pages.push(...rest);
+    }
+
+    const items = pages.flat();
+    console.log(`  ${labelForLog}: ${items.length} | total: ${first.total} (${pages.length} pages)`);
     return items;
 }
 
@@ -131,29 +189,118 @@ function filterFrenchCategories(allCategories) {
 }
 
 // ── Session : handshake + profil STB ─────────────────────────────────────────
-async function openSession({serverBase, mac, stalkerHeaders, token, userAgent, timeoutMs}) {
-    const baseHeaders = {
-        'User-Agent': userAgent,
-        ...stalkerHeaders,
-        'Cookie': buildCookie(mac),
-    };
-    const axiosInst = await createClient(baseHeaders, timeoutMs, serverBase);
+// Le handshake et le profil coûtaient deux allers-retours avant chaque liste
+// d'épisodes, chaque lecture et chaque guide des programmes : la session est
+// désormais gardée en mémoire et renouvelée seulement si le portail refuse le jeton.
+const SESSION_TTL_MS = 10 * 60 * 1000;
+const sessions = new Map();
 
-    const hsRes = await axiosInst.get(
-        `${serverBase}/portal.php?action=handshake&type=stb&token=&JsHttpRequest=1-xml`
-    );
-    const freshToken = hsRes.data?.js?.token || token;
-    baseHeaders['Authorization'] = `Bearer ${freshToken}`;
+// Réponse d'un portail qui n'accepte plus le jeton (HTTP 401/403 ou réponse sans « js »)
+function isAuthFailure(res, err) {
+    if (err) return [401, 403].includes(err.response?.status);
+    return !res?.data || typeof res.data !== 'object' || !('js' in res.data);
+}
 
-    try {
-        await axiosInst.get(
-            `${serverBase}/portal.php?action=get_profile&type=stb&JsHttpRequest=1-xml`,
-            {headers: baseHeaders}
-        );
-    } catch (e) {
+class PortalSession {
+    constructor({serverBase, mac, stalkerHeaders, userAgent}) {
+        this.serverBase = serverBase;
+        this.mac = mac;
+        this.baseHeaders = {
+            'User-Agent': userAgent,
+            ...stalkerHeaders,
+            'Cookie': buildCookie(mac),
+        };
+        this.token = '';
+        this.axiosInst = null;
+        this.openedAt = 0;
+        this.opening = null;
     }
 
-    return {axiosInst, baseHeaders, token: freshToken};
+    // Handshake + profil ; les appels simultanés partagent le même handshake
+    open(timeoutMs) {
+        if (!this.opening) {
+            this.opening = (async () => {
+                if (!this.axiosInst) this.axiosInst = await createClient({}, timeoutMs, this.serverBase);
+                const hsRes = await this.axiosInst.get(
+                    `${this.serverBase}/portal.php?action=handshake&type=stb&token=&JsHttpRequest=1-xml`,
+                    {headers: {...this.baseHeaders, Authorization: ''}, timeout: timeoutMs}
+                );
+                const token = hsRes.data?.js?.token;
+                if (!token) throw new Error('Token non reçu');
+                this.token = token;
+                this.baseHeaders = {...this.baseHeaders, Authorization: `Bearer ${token}`};
+                try {
+                    await this.axiosInst.get(
+                        `${this.serverBase}/portal.php?action=get_profile&type=stb&JsHttpRequest=1-xml`,
+                        {headers: this.baseHeaders, timeout: timeoutMs}
+                    );
+                } catch (_) {
+                }
+                this.openedAt = Date.now();
+            })().finally(() => {
+                this.opening = null;
+            });
+        }
+        return this.opening;
+    }
+
+    // GET authentifié ; un jeton refusé déclenche un nouveau handshake puis un second essai
+    async get(url, {timeoutMs = 30000} = {}) {
+        if (this.opening) await this.opening;
+        const usedToken = this.token;
+        const attempt = () => this.axiosInst.get(url, {headers: this.baseHeaders, timeout: timeoutMs});
+        let res;
+        let error;
+        try {
+            res = await attempt();
+        } catch (err) {
+            error = err;
+        }
+        if (!isAuthFailure(res, error)) {
+            if (error) throw error;
+            return res;
+        }
+        // Un autre appel a peut-être déjà renouvelé le jeton
+        if (this.token === usedToken) await this.open(timeoutMs);
+        return attempt();
+    }
+}
+
+/**
+ * Session du portail, réutilisée tant qu'elle est récente.
+ * fresh : force un nouveau handshake (chargement complet de la source).
+ */
+async function getSession({serverBase, mac, stalkerHeaders = {}, userAgent, timeoutMs = 30000, fresh = false}) {
+    const proxy = await resolveProxy(serverBase).catch(() => null);
+    const key = `${serverBase}|${String(mac).toUpperCase()}|${proxy || ''}|${userAgent || ''}`;
+    let session = sessions.get(key);
+    if (session && !fresh && Date.now() - session.openedAt < SESSION_TTL_MS) {
+        if (session.opening) await session.opening;
+        return session;
+    }
+    if (!session || session.opening === null) {
+        session = new PortalSession({serverBase, mac, stalkerHeaders, userAgent});
+        sessions.set(key, session);
+    }
+    try {
+        await session.open(timeoutMs);
+    } catch (err) {
+        if (sessions.get(key) === session) sessions.delete(key);
+        throw err;
+    }
+    if (sessions.size > 50) sessions.delete(sessions.keys().next().value);
+    return session;
+}
+
+// Compatibilité : ancienne signature (stalkerHeaders en JSON)
+function sessionFrom({serverBase, mac, userAgent, stalkerHeadersJson, timeoutMs, fresh}) {
+    let stalkerHeaders = {};
+    try {
+        stalkerHeaders = JSON.parse(stalkerHeadersJson || '{}');
+    } catch (_) {
+    }
+    delete stalkerHeaders.Authorization;
+    return getSession({serverBase, mac, stalkerHeaders, userAgent, timeoutMs, fresh});
 }
 
 // ── Stalker Connect ───────────────────────────────────────────────────────────
@@ -163,160 +310,142 @@ async function connect({portalUrl, mac, userAgent, timeoutMs, frenchOnly = true}
         'User-Agent': userAgent,
         'Cookie': buildCookie(mac),
         'X-User-Agent': 'Model: MAG250; Link: WiFi',
-        'Authorization': '',
         'Referrer': `${serverBase}/`,
     };
 
     console.log(`Portail: ${serverBase}`);
     console.log(`MAC: ${mac}`);
+    const startedAt = Date.now();
 
-    // ── ÉTAPE 1 : Handshake ──
+    // ── ÉTAPE 1 : Handshake + profil ──
     onProgress({step: 'handshake', message: 'Connexion au portail…'});
-    const hsUrl = `${serverBase}/portal.php?action=handshake&type=stb&token=&JsHttpRequest=1-xml`;
-    console.log(`Handshake: ${hsUrl}`);
-
-    const axiosInst = await createClient(stalkerHeaders, timeoutMs, serverBase);
-
-    const hsRes = await axiosInst.get(hsUrl);
-    const token = hsRes.data?.js?.token;
-    if (!token) throw new Error('Token non reçu');
-
+    const session = await getSession({serverBase, mac, stalkerHeaders, userAgent, timeoutMs, fresh: true});
+    const token = session.token;
     console.log(`Token: ${token}`);
-    stalkerHeaders['Authorization'] = `Bearer ${token}`;
-    const authHeaders = () => ({headers: {...stalkerHeaders, Authorization: `Bearer ${token}`}});
 
-    // ── ÉTAPE 2 : Profil ──
-    try {
-        await axiosInst.get(`${serverBase}/portal.php?action=get_profile&type=stb&JsHttpRequest=1-xml`, authHeaders());
-        console.log('Profil STB récupéré');
-    } catch (e) {
-    }
+    // Toutes les requêtes du chargement passent par la même file limitée
+    const limit = createLimiter();
+    const get = (url) => limit(() => session.get(url, {timeoutMs}));
+    const listUrl = (type, genreId) => (page) =>
+        `${serverBase}/portal.php?action=get_ordered_list&type=${type}&genre=${genreId}&fav=0&sortby=number&p=${page}&JsHttpRequest=1-xml`;
 
-    // ── ÉTAPE 3 : Genres ITV (FILTRE FR) ──
-    onProgress({step: 'genres', message: 'Lecture des catégories…'});
-    let itvGenres = [];
-    const itvGenreMap = {};
-    try {
-        const genRes = await axiosInst.get(`${serverBase}/portal.php?action=get_genres&type=itv&JsHttpRequest=1-xml`, authHeaders());
-        const allGenres = Array.isArray(genRes.data?.js) ? genRes.data.js : [];
-        console.log(`Total genres ITV: ${allGenres.length}`);
-
-        itvGenres = frenchOnly ? filterFRGenres(allGenres) : allGenres;
-        console.log(`Genres ITV FR filtrés: ${itvGenres.length} / ${allGenres.length}`);
-        allGenres.forEach((g) => {
-            itvGenreMap[g.id] = g.title;
-        });
-    } catch (e) {
-        console.warn('Genres ITV:', e.message);
-    }
-
-    // ── ÉTAPE 4 : Chaînes ITV par genre FR ──
-    const channels = [];
-    const reportLive = () => onProgress({step: 'live', message: `Chaînes : ${channels.length}`, count: channels.length});
-    const pushChannel = (item, fallbackGroup) => {
-        channels.push({
-            id: item.id || Math.random().toString(36).slice(2),
-            name: item.name || 'Sans nom',
-            number: parseInt(item.number) || channels.length + 1,
-            cmd: item.cmd || '',
-            logo: absoluteImage(item.logo, serverBase),
-            group: itvGenreMap[item.tv_genre_id] || fallbackGroup || 'Autres',
-        });
+    // Progression commune aux trois listes chargées en parallèle
+    const counts = {live: 0, vod: 0, series: 0};
+    let lastReport = 0;
+    const report = (force = false) => {
+        const now = Date.now();
+        if (!force && now - lastReport < 250) return;
+        lastReport = now;
+        const parts = [`Chaînes : ${counts.live}`, `Films : ${counts.vod}`, `Séries : ${counts.series}`];
+        onProgress({step: 'library', message: parts.join(' · '), count: counts.live + counts.vod + counts.series});
+    };
+    const counter = (kind) => (n) => {
+        counts[kind] += n;
+        report();
     };
 
-    if (itvGenres.length > 0) {
-        for (const genre of itvGenres) {
-            const items = await fetchAllPages(axiosInst, serverBase, 'itv', genre.id, stalkerHeaders, token, `📺 ${genre.title}`);
-            items.forEach((item) => pushChannel(item, genre.title));
-            reportLive();
-        }
-    } else {
-        // Fallback: charger toutes les chaînes sans filtre genre
-        const items = await fetchAllPages(axiosInst, serverBase, 'itv', '', stalkerHeaders, token, '📺 all');
-        items.forEach((item) => pushChannel(item));
-        reportLive();
-    }
+    // Catégories chargées en parallèle, résultat dans l'ordre des catégories
+    const loadCategories = (type, categories, kind, label) => Promise.all(categories.map((cat) =>
+        fetchPages(get, listUrl(type, cat.id), `${label} ${cat.title || cat.name || ''}`, counter(kind))));
 
-    console.log(`Total ITV: ${channels.length} chaînes FR`);
-
-    // ── ÉTAPE 5 : VOD – catégories FR ──
-    const vod = [];
-    try {
-        onProgress({step: 'vod', message: 'Lecture des films…', count: 0});
-        const vodGenRes = await axiosInst.get(`${serverBase}/portal.php?action=get_categories&type=vod&JsHttpRequest=1-xml`, authHeaders());
-        const allVodGenres = Array.isArray(vodGenRes.data?.js) ? vodGenRes.data.js : [];
-        console.log(`Total catégories VOD: ${allVodGenres.length}`);
-
-        const vodCategories = frenchOnly ? filterFrenchCategories(allVodGenres) : allVodGenres;
-        console.log(`Catégories VOD FR: ${vodCategories.length} / ${allVodGenres.length}`);
-
-        for (const cat of vodCategories) {
-            const catName = cat.title || cat.name || 'VOD';
-            const items = await fetchAllPages(axiosInst, serverBase, 'vod', cat.id, stalkerHeaders, token, `🎬 ${catName}`);
-            items.forEach((item) => {
-                vod.push({
-                    id: item.id || Math.random().toString(36).slice(2),
-                    name: item.name || item.title || 'Sans titre',
-                    cmd: item.cmd || '',
-                    logo: absoluteImage(item.screenshot_uri || item.logo, serverBase),
-                    category: catName,
-                    description: item.description || '',
-                    year: item.year || '',
-                    rating: item.rating_imdb || item.rating || '',
-                });
+    // ── Chaînes (genres ITV, filtre FR) ──
+    const loadLive = async () => {
+        let itvGenres = [];
+        const itvGenreMap = {};
+        try {
+            const genRes = await get(`${serverBase}/portal.php?action=get_genres&type=itv&JsHttpRequest=1-xml`);
+            const allGenres = Array.isArray(genRes.data?.js) ? genRes.data.js : [];
+            itvGenres = frenchOnly ? filterFRGenres(allGenres) : allGenres;
+            console.log(`Genres ITV FR filtrés: ${itvGenres.length} / ${allGenres.length}`);
+            allGenres.forEach((g) => {
+                itvGenreMap[g.id] = g.title;
             });
-            onProgress({step: 'vod', message: `Films : ${vod.length}`, count: vod.length});
+        } catch (e) {
+            console.warn('Genres ITV:', e.message);
         }
-        console.log(`Total VOD: ${vod.length} films`);
-    } catch (e) {
-        console.warn('⚠️ VOD non disponible:', e.message);
-    }
 
-    // ── ÉTAPE 6 : Séries – catégories FR ──
-    const series = [];
-    try {
-        onProgress({step: 'series', message: 'Lecture des séries…', count: 0});
-        const srsGenRes = await axiosInst.get(`${serverBase}/portal.php?action=get_categories&type=series&JsHttpRequest=1-xml`, authHeaders());
-        const allSrsGenres = Array.isArray(srsGenRes.data?.js) ? srsGenRes.data.js : [];
-        console.log(`Total catégories Séries: ${allSrsGenres.length}`);
-
-        const srsCategories = frenchOnly ? filterFrenchCategories(allSrsGenres) : allSrsGenres;
-        console.log(`Catégories Séries FR: ${srsCategories.length} / ${allSrsGenres.length}`);
-
-        for (const cat of srsCategories) {
-            const catName = cat.title || cat.name || 'Séries';
-            const items = await fetchAllPages(axiosInst, serverBase, 'series', cat.id, stalkerHeaders, token, `🎞️ ${catName}`);
-            items.forEach((item) => {
-                series.push({
-                    id: item.id || Math.random().toString(36).slice(2),
-                    name: item.name || item.title || 'Sans titre',
-                    cmd: item.cmd || '',
-                    logo: absoluteImage(item.screenshot_uri || item.logo, serverBase),
-                    category: catName,
-                    description: item.description || '',
-                    year: item.year || '',
-                    rating: item.rating_imdb || item.rating || '',
-                    seasons: item.seasons || item.season_count || '',
-                    isSeries: true,
-                    seriesId: item.id,
-                });
+        const channels = [];
+        const pushChannel = (item, fallbackGroup) => {
+            channels.push({
+                id: item.id || Math.random().toString(36).slice(2),
+                name: item.name || 'Sans nom',
+                number: parseInt(item.number) || channels.length + 1,
+                cmd: item.cmd || '',
+                logo: absoluteImage(item.logo, serverBase),
+                group: itvGenreMap[item.tv_genre_id] || fallbackGroup || 'Autres',
             });
-            onProgress({step: 'series', message: `Séries : ${series.length}`, count: series.length});
+        };
+        if (itvGenres.length > 0) {
+            const lists = await loadCategories('itv', itvGenres, 'live', '📺');
+            lists.forEach((items, i) => items.forEach((item) => pushChannel(item, itvGenres[i].title)));
+        } else {
+            // Fallback: charger toutes les chaînes sans filtre genre
+            const items = await fetchPages(get, listUrl('itv', ''), '📺 all', counter('live'));
+            items.forEach((item) => pushChannel(item));
         }
-        console.log(`Total Séries: ${series.length} séries`);
-    } catch (e) {
-        console.warn('⚠️ Séries non disponibles:', e.message);
-    }
+        console.log(`Total ITV: ${channels.length} chaînes`);
+        return channels;
+    };
+
+    // ── Films / séries (catégories FR) ──
+    const loadCatalog = async (type, kind, label, fallbackName, mapItem) => {
+        try {
+            const genRes = await get(`${serverBase}/portal.php?action=get_categories&type=${type}&JsHttpRequest=1-xml`);
+            const all = Array.isArray(genRes.data?.js) ? genRes.data.js : [];
+            const categories = frenchOnly ? filterFrenchCategories(all) : all;
+            console.log(`Catégories ${type} FR: ${categories.length} / ${all.length}`);
+            const lists = await loadCategories(type, categories, kind, label);
+            const result = [];
+            lists.forEach((items, i) => {
+                const catName = categories[i].title || categories[i].name || fallbackName;
+                items.forEach((item) => result.push(mapItem(item, catName)));
+            });
+            console.log(`Total ${type}: ${result.length}`);
+            return result;
+        } catch (e) {
+            console.warn(`⚠️ ${type} non disponible:`, e.message);
+            return [];
+        }
+    };
+
+    const [channels, vod, series] = await Promise.all([
+        loadLive(),
+        loadCatalog('vod', 'vod', '🎬', 'VOD', (item, catName) => ({
+            id: item.id || Math.random().toString(36).slice(2),
+            name: item.name || item.title || 'Sans titre',
+            cmd: item.cmd || '',
+            logo: absoluteImage(item.screenshot_uri || item.logo, serverBase),
+            category: catName,
+            description: item.description || '',
+            year: item.year || '',
+            rating: item.rating_imdb || item.rating || '',
+        })),
+        loadCatalog('series', 'series', '🎞️', 'Séries', (item, catName) => ({
+            id: item.id || Math.random().toString(36).slice(2),
+            name: item.name || item.title || 'Sans titre',
+            cmd: item.cmd || '',
+            logo: absoluteImage(item.screenshot_uri || item.logo, serverBase),
+            category: catName,
+            description: item.description || '',
+            year: item.year || '',
+            rating: item.rating_imdb || item.rating || '',
+            seasons: item.seasons || item.season_count || '',
+            isSeries: true,
+            seriesId: item.id,
+        })),
+    ]);
+    report(true);
+    console.log(`Source chargée en ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 
     return {
         success: true,
         channels,
         vod,
         series,
-        token,
+        token: session.token,
         serverBase,
         mac,
-        stalkerHeaders: JSON.stringify(stalkerHeaders),
+        stalkerHeaders: JSON.stringify({...stalkerHeaders, Authorization: `Bearer ${session.token}`}),
     };
 }
 
@@ -324,7 +453,6 @@ async function connect({portalUrl, mac, userAgent, timeoutMs, frenchOnly = true}
 async function getStream({
     serverBase,
     mac,
-    token,
     cmd,
     stalkerHeadersJson,
     contentType,
@@ -333,15 +461,7 @@ async function getStream({
     containerExtension,
     userAgent,
 }) {
-    const {axiosInst, baseHeaders, token: freshToken} = await openSession({
-        serverBase,
-        mac,
-        token,
-        userAgent,
-        stalkerHeaders: JSON.parse(stalkerHeadersJson || '{}'),
-        timeoutMs: 30000,
-    });
-    console.log('Nouveau token:', freshToken);
+    const session = await sessionFrom({serverBase, mac, userAgent, stalkerHeadersJson, timeoutMs: 30000});
 
     const resolvedType = contentType === 'vod' || contentType === 'series' ? contentType : 'itv';
     const requestedSeriesIndex = resolvedType === 'series'
@@ -351,7 +471,7 @@ async function getStream({
     const createLink = async (type, cmdValue, series) => {
         const createUrl = `${serverBase}/portal.php?action=create_link&type=${type}&cmd=${encodeURIComponent(cmdValue)}&series=${series}&forced_storage=undefined&disable_ad=0&download=0&force_ch_link_check=0&JsHttpRequest=1-xml`;
         console.log('Create link:', createUrl);
-        const linkRes = await axiosInst.get(createUrl, {headers: baseHeaders});
+        const linkRes = await session.get(createUrl);
         console.log('Réponse create_link:', JSON.stringify(linkRes.data?.js));
         return linkRes.data?.js;
     };
@@ -428,7 +548,7 @@ async function getStream({
 
     console.log('Stream URL finale:', streamUrl);
     if (fallbackUrls.length) console.log('Liens de secours:', fallbackUrls.join(' | '));
-    return {success: true, url: streamUrl, fallbackUrls, headers: baseHeaders, token: freshToken};
+    return {success: true, url: streamUrl, fallbackUrls, headers: {...session.baseHeaders}, token: session.token};
 }
 
 // « ffmpeg http://… » → « http://… »
@@ -448,30 +568,16 @@ function extractStreamId(cmd) {
 }
 
 // ── Stalker épisodes de série ────────────────────────────────────────────────
-async function seriesEpisodes({serverBase, mac, token, seriesId, stalkerHeadersJson, userAgent}) {
-    const {axiosInst, baseHeaders, token: freshToken} = await openSession({
-        serverBase,
-        mac,
-        token,
-        userAgent,
-        stalkerHeaders: JSON.parse(stalkerHeadersJson || '{}'),
-        timeoutMs: 30000,
-    });
-
-    const items = [];
-    let page = 1;
-    while (true) {
-        const url = `${serverBase}/portal.php?action=get_ordered_list&type=series&series_id=${encodeURIComponent(seriesId)}&p=${page}&JsHttpRequest=1-xml`;
-        const res = await axiosInst.get(url, {headers: baseHeaders});
-        const data = res.data?.js?.data;
-        const total = res.data?.js?.total_items || 0;
-        if (!data || !data.length) break;
-        items.push(...data);
-        if (items.length >= total) break;
-        page++;
-    }
-
-    return {success: true, episodes: normalizeEpisodes(items, {seriesId, serverBase}), token: freshToken};
+async function seriesEpisodes({serverBase, mac, seriesId, stalkerHeadersJson, userAgent}) {
+    const session = await sessionFrom({serverBase, mac, userAgent, stalkerHeadersJson, timeoutMs: 30000});
+    const limit = createLimiter();
+    const get = (url) => limit(() => session.get(url));
+    const items = await fetchPages(
+        get,
+        (page) => `${serverBase}/portal.php?action=get_ordered_list&type=series&series_id=${encodeURIComponent(seriesId)}&p=${page}&JsHttpRequest=1-xml`,
+        `🎞️ épisodes ${seriesId}`
+    );
+    return {success: true, episodes: normalizeEpisodes(items, {seriesId, serverBase}), token: session.token};
 }
 
 // ── Normalisation des épisodes ───────────────────────────────────────────────
@@ -544,18 +650,11 @@ function normalizeEpisodes(items, {seriesId, serverBase}) {
 }
 
 // ── Guide des programmes (maintenant / ensuite) ─────────────────────────────
-async function shortEpg({serverBase, mac, token, stalkerHeadersJson, userAgent, channelId, size = 4}) {
-    const {axiosInst, baseHeaders} = await openSession({
-        serverBase,
-        mac,
-        token,
-        userAgent,
-        stalkerHeaders: JSON.parse(stalkerHeadersJson || '{}'),
-        timeoutMs: 15000,
-    });
-    const res = await axiosInst.get(
+async function shortEpg({serverBase, mac, stalkerHeadersJson, userAgent, channelId, size = 4}) {
+    const session = await sessionFrom({serverBase, mac, userAgent, stalkerHeadersJson, timeoutMs: 15000});
+    const res = await session.get(
         `${serverBase}/portal.php?type=itv&action=get_short_epg&ch_id=${encodeURIComponent(channelId)}&size=${size}&JsHttpRequest=1-xml`,
-        {headers: baseHeaders}
+        {timeoutMs: 15000}
     );
     const list = Array.isArray(res.data?.js) ? res.data.js : [];
     return list

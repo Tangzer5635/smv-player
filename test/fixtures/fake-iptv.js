@@ -14,6 +14,9 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 
 function startFakeIptv({mediaDir, port = 0, channels = 450} = {}) {
     const log = [];
+    // Jetons numérotés : revokeTokens() invalide ceux déjà émis (jeton expiré)
+    let tokenSeq = 0;
+    let minToken = 0;
     const file = (name) => path.join(mediaDir, name);
 
     const server = http.createServer((req, res) => {
@@ -53,8 +56,9 @@ function startFakeIptv({mediaDir, port = 0, channels = 450} = {}) {
             const q = u.searchParams;
             const action = q.get('action');
             const type = q.get('type');
-            if (action === 'handshake') return json({token: `TOK${Date.now()}`});
-            if (!/Bearer TOK/.test(req.headers.authorization || '')) {
+            if (action === 'handshake') return json({token: `TOK${++tokenSeq}`});
+            const tokenNum = Number(/Bearer TOK(\d+)/.exec(req.headers.authorization || '')?.[1]);
+            if (!tokenNum || tokenNum < minToken) {
                 res.writeHead(401);
                 res.end('auth');
                 return;
@@ -183,7 +187,10 @@ function startFakeIptv({mediaDir, port = 0, channels = 450} = {}) {
     return new Promise((resolve) => {
         server.listen(port, process.env.FAKE_IPTV_HOST || '127.0.0.1', () => {
             const url = `http://${process.env.FAKE_IPTV_HOST || '127.0.0.1'}:${server.address().port}`;
-            resolve({url, log, server, close: () => new Promise((r) => server.close(() => r()))});
+            const revokeTokens = () => {
+                minToken = tokenSeq + 1;
+            };
+            resolve({url, log, server, revokeTokens, close: () => new Promise((r) => server.close(() => r()))});
         });
     });
 }

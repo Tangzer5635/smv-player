@@ -291,7 +291,7 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
 
     route('POST', '/api/sources/:id/unlock', () => ({success: true}), {source: true});
 
-    route('GET', '/api/sources/:id/library', (c) => sources.library(c.source), {source: true});
+    route('GET', '/api/sources/:id/library', (c) => sources.library(c.source, c.url.searchParams.get('since')), {source: true});
 
     route('PATCH', '/api/sources/:id', async (c) => {
         try {

@@ -3,6 +3,44 @@ import {$, html, imgUrl, initials, modal, normalize, render, renderIncremental} 
 import {icon} from '../icons.js';
 import {isFavorite, state, subscribe, toggleFavorite} from '../store.js';
 
+// Épisodes déjà affichés : la fiche se rouvre instantanément (le serveur garde aussi un cache)
+const EPISODES_TTL_MS = 10 * 60 * 1000;
+const episodesCache = new Map();
+
+function loadEpisodes(sourceId, key) {
+    const cacheKey = `${sourceId}|${key}`;
+    const cached = episodesCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < EPISODES_TTL_MS) return cached.promise;
+    const promise = api.episodes(sourceId, key).then((res) => res.episodes);
+    episodesCache.set(cacheKey, {promise, at: Date.now()});
+    promise.catch(() => episodesCache.delete(cacheKey));
+    if (episodesCache.size > 100) episodesCache.delete(episodesCache.keys().next().value);
+    return promise;
+}
+
+// Prépare les épisodes dès le survol / l'appui sur une affiche de série
+export function prefetchEpisodes(key) {
+    if (!state.source || !String(key).startsWith('series:')) return;
+    loadEpisodes(state.source.id, key).catch(() => null);
+}
+
+// Survol (souris), focus (télécommande) ou appui : on lance la requête avant le clic
+export function bindEpisodePrefetch(root) {
+    let timer = null;
+    const later = (e, delay) => {
+        clearTimeout(timer);
+        const card = e.target.closest?.('[data-open^="series:"]');
+        if (card) timer = setTimeout(() => prefetchEpisodes(card.dataset.open), delay);
+    };
+    root.addEventListener('pointerover', (e) => later(e, 200));
+    root.addEventListener('focusin', (e) => later(e, 300));
+    root.addEventListener('pointerout', () => clearTimeout(timer));
+    root.addEventListener('pointerdown', (e) => {
+        const card = e.target.closest?.('[data-open^="series:"]');
+        if (card) prefetchEpisodes(card.dataset.open);
+    });
+}
+
 export function posterCard(entry) {
     return html`<button class="card" data-open="${entry.key}">
         <div class="poster">
@@ -99,9 +137,9 @@ export function openDetail(entry, ctx) {
     }
 
     if (isSeries) {
-        api.episodes(state.source.id, entry.key)
-            .then((res) => {
-                episodes = res.episodes;
+        loadEpisodes(state.source.id, entry.key)
+            .then((list) => {
+                episodes = list;
                 if (m.el.isConnected) renderEpisodes(m.el);
             })
             .catch((err) => {
@@ -157,6 +195,7 @@ export function renderCatalog(root, ctx, kind) {
         category = e.target.value;
         refresh();
     });
+    if (kind === 'series') bindEpisodePrefetch(grid);
     grid.addEventListener('click', (e) => {
         const card = e.target.closest('[data-open]');
         if (!card) return;

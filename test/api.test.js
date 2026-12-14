@@ -72,6 +72,15 @@ test('SMV Player : parcours complet de l\'API', {skip: !media && 'ffmpeg absent'
         assert.ok(!raw.includes('00:1A:79'), 'pas de MAC');
         assert.ok(!raw.includes('ffmpeg http'), 'pas de commande de lecture');
         assert.equal(lib.data.live[0].logo, `${iptv.url}/logos/1.png`, 'logo relatif résolu');
+
+        // Bibliothèque déjà en cache dans le navigateur : seuls favoris et historique reviennent
+        assert.ok(lib.data.libraryUpdatedAt);
+        const same = await api.get(`/api/sources/${sourceId}/library?since=${encodeURIComponent(lib.data.libraryUpdatedAt)}`);
+        assert.equal(same.data.unchanged, true);
+        assert.equal(same.data.live, undefined);
+        assert.deepEqual(same.data.favorites, []);
+        const stale = await api.get(`/api/sources/${sourceId}/library?since=2000-01-01T00:00:00.000Z`);
+        assert.equal(stale.data.live.length, 450);
     });
 
     await t.test('lecture d\'une chaîne : lien créé par le serveur, flux relayé', async () => {
@@ -153,7 +162,10 @@ test('SMV Player : parcours complet de l\'API', {skip: !media && 'ffmpeg absent'
     });
 
     await t.test('séries : saisons dépliées et lecture d\'un épisode', async () => {
+        const handshakes = () => iptv.log.filter((l) => (l.query || '').includes('action=handshake')).length;
+        const before = handshakes();
         const res = await api.get(`/api/sources/${sourceId}/episodes?series=series:700`);
+        assert.equal(handshakes(), before, 'session du portail réutilisée');
         assert.equal(res.data.episodes.length, 5);
         const last = res.data.episodes.at(-1);
         assert.deepEqual([last.season, last.episode], [2, 2]);
@@ -162,6 +174,14 @@ test('SMV Player : parcours complet de l\'API', {skip: !media && 'ffmpeg absent'
         assert.match(play.data.title, /S2 E2/);
         await fetch(smv.url + play.data.streamUrl, {headers: {Range: 'bytes=0-0'}});
         assert.ok(iptv.log.some((l) => l.path === '/movie/2.mp4' && l.query.includes('series=2')));
+    });
+
+    await t.test('jeton du portail expiré : nouvelle session automatique', async () => {
+        iptv.revokeTokens();
+        const before = iptv.log.filter((l) => (l.query || '').includes('action=handshake')).length;
+        const play = await api.post(`/api/sources/${sourceId}/play`, {key: 'vod:901'});
+        assert.equal(play.status, 200, JSON.stringify(play.data));
+        assert.equal(iptv.log.filter((l) => (l.query || '').includes('action=handshake')).length, before + 1);
     });
 
     await t.test('guide des programmes', async () => {
