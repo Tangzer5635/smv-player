@@ -99,7 +99,7 @@ async function withRetry(fn, retries = 1) {
  * taille des pages, les suivantes sont demandées en parallèle.
  * get(url) : requête limitée (createLimiter) renvoyant la réponse axios.
  */
-async function fetchPages(get, buildUrl, labelForLog, onPage) {
+async function fetchPages(get, buildUrl, labelForLog, onPage, {maxPages = MAX_PAGES, accept = null} = {}) {
     const readPage = async (page) => {
         const res = await withRetry(() => get(buildUrl(page)));
         const data = res.data?.js?.data;
@@ -114,10 +114,12 @@ async function fetchPages(get, buildUrl, labelForLog, onPage) {
         return [];
     }
     if (!first.data.length) return [];
+    // Réponse qui ne correspond pas à la demande (ex. portail ignorant un paramètre) : on s'arrête là
+    if (accept && !accept(first.data, first.total)) return null;
     onPage?.(first.data.length);
 
     const pageSize = first.data.length;
-    const lastPage = Math.min(MAX_PAGES, Math.ceil(first.total / pageSize));
+    const lastPage = Math.min(maxPages, Math.ceil(first.total / pageSize));
     const pages = [first.data];
     if (lastPage > 1) {
         const rest = await Promise.all(Array.from({length: lastPage - 1}, (_, i) => i + 2).map((page) =>
@@ -568,16 +570,74 @@ function extractStreamId(cmd) {
 }
 
 // ── Stalker épisodes de série ────────────────────────────────────────────────
-async function seriesEpisodes({serverBase, mac, seriesId, stalkerHeadersJson, userAgent}) {
+// Pas plus de pages pour une seule série : au-delà, c'est le catalogue entier
+const EPISODE_MAX_PAGES = 40;
+
+// Saisons / épisodes marqués FR (FR, VF, VOSTFR…) : s'il y en a, on ne garde qu'eux
+function preferFrench(items, frenchOnly) {
+    if (!frenchOnly) return items;
+    const label = (i) => [i.name, i.title, i.episode_name, i.lang, i.language].filter((v) => typeof v === 'string').join(' ');
+    const fr = items.filter((i) => isFrenchCategoryLabel(label(i)));
+    return fr.length ? fr : items;
+}
+
+// Les éléments renvoyés appartiennent-ils bien à la série demandée ?
+function belongsTo(seriesId) {
+    const base = String(seriesId).split(':')[0];
+    return (data) => data.every((i) => i.is_season || i.is_episode
+        || i.series_number != null || i.episode_number != null || i.season_number != null
+        || String(i.id ?? '').split(':')[0] === base
+        || String(i.movie_id ?? i.video_id ?? '') === base);
+}
+
+/**
+ * Épisodes d'une série. Deux formats de portail :
+ *  - ancien : get_ordered_list&series_id=… → saisons avec la liste des épisodes (« series »)
+ *  - Ministra 5 : movie_id=…&season_id=0 → saisons, puis season_id=<saison> → épisodes
+ * Un portail qui ignore le paramètre renvoie tout le catalogue : c'est détecté
+ * dès la première page au lieu de parcourir des milliers de pages.
+ */
+async function seriesEpisodes({serverBase, mac, seriesId, stalkerHeadersJson, userAgent, frenchOnly = true}) {
     const session = await sessionFrom({serverBase, mac, userAgent, stalkerHeadersJson, timeoutMs: 30000});
     const limit = createLimiter();
     const get = (url) => limit(() => session.get(url));
-    const items = await fetchPages(
+    const id = encodeURIComponent(seriesId);
+    const list = (params, label) => fetchPages(
         get,
-        (page) => `${serverBase}/portal.php?action=get_ordered_list&type=series&series_id=${encodeURIComponent(seriesId)}&p=${page}&JsHttpRequest=1-xml`,
-        `🎞️ épisodes ${seriesId}`
+        (page) => `${serverBase}/portal.php?action=get_ordered_list&type=series&${params}&p=${page}&JsHttpRequest=1-xml`,
+        `🎞️ ${label} ${seriesId}`,
+        null,
+        {maxPages: EPISODE_MAX_PAGES, accept: belongsTo(seriesId)}
     );
-    return {success: true, episodes: normalizeEpisodes(items, {seriesId, serverBase}), token: session.token};
+
+    let items = await list(`series_id=${id}`, 'épisodes');
+    if (!items?.length) {
+        const seasons = await list(`movie_id=${id}&season_id=0&episode_id=0`, 'saisons');
+        if (seasons?.length) {
+            const kept = preferFrench(seasons, frenchOnly);
+            // Saisons sans liste d'épisodes intégrée : une requête par saison, en parallèle
+            const expanded = await Promise.all(kept.map(async (season, index) => {
+                if (Array.isArray(season.series) && season.series.length) return [season];
+                if (!season.is_season) return [season];
+                const seasonNum = firstInt(season, ['season_number', 'season_num'])
+                    ?? toIntOrNull(/(?:season|saison|s)\s*(\d+)/i.exec(season.name || '')?.[1])
+                    ?? toIntOrNull(/:(\d+)$/.exec(String(season.id))?.[1])
+                    ?? index + 1;
+                const episodes = await fetchPages(
+                    get,
+                    (page) => `${serverBase}/portal.php?action=get_ordered_list&type=series&movie_id=${id}&season_id=${encodeURIComponent(season.id)}&episode_id=0&p=${page}&JsHttpRequest=1-xml`,
+                    `🎞️ saison ${season.id}`,
+                    null,
+                    {maxPages: EPISODE_MAX_PAGES}
+                );
+                return (episodes || []).map((ep) => ({...ep, season_num: seasonNum}));
+            }));
+            items = expanded.flat();
+        }
+    }
+    if (!items?.length) console.warn(`⚠️ Aucun épisode reconnu pour la série ${seriesId}`);
+    const episodes = normalizeEpisodes(preferFrench(items || [], frenchOnly), {seriesId, serverBase});
+    return {success: true, episodes, token: session.token};
 }
 
 // ── Normalisation des épisodes ───────────────────────────────────────────────

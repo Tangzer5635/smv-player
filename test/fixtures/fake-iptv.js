@@ -98,6 +98,27 @@ function startFakeIptv({mediaDir, port = 0, channels = 450} = {}) {
                         {id: '901', name: 'Film MP4', cmd: '/media/file_901.mp4'},
                     ]});
                 }
+                // Portail « Ministra 5 » pour la série 800 : series_id ignoré (catalogue renvoyé),
+                // saisons via movie_id, épisodes via season_id, saisons FR et EN mélangées
+                if (type === 'series' && q.get('movie_id') === '800') {
+                    const season = q.get('season_id');
+                    if (season === '0') {
+                        return json({total_items: 3, data: page > 1 ? [] : [
+                            {id: '800:1', name: 'Saison 1 [FR]', is_season: true},
+                            {id: '800:2', name: 'Saison 2 [FR]', is_season: true},
+                            {id: '800:3', name: 'Season 1 [EN]', is_season: true},
+                        ]});
+                    }
+                    const n = Number(season.split(':')[1]);
+                    const all = Array.from({length: 20}, (_, i) => ({
+                        id: `${season}:${i + 1}`, name: `Episode ${i + 1}`, series_number: i + 1, is_episode: true,
+                        cmd: `/media/series_800_s${n}_e${i + 1}`,
+                    }));
+                    return json({total_items: all.length, data: all.slice((page - 1) * 14, page * 14)});
+                }
+                if (type === 'series' && q.get('series_id') && q.get('series_id') !== '700') {
+                    return json({total_items: 5000, data: Array.from({length: 14}, (_, i) => ({id: String(5000 + (page - 1) * 14 + i), name: 'Autre série', series: [1, 2]}))});
+                }
                 if (type === 'series' && q.get('series_id')) {
                     // Format « Ministra » : une entrée par saison, épisodes dans « series »
                     return json({total_items: 2, data: page > 1 ? [] : [
@@ -105,7 +126,12 @@ function startFakeIptv({mediaDir, port = 0, channels = 450} = {}) {
                         {id: '700:2', name: 'Saison 2', series: [1, 2], cmd: '/media/series_700_s2'},
                     ]});
                 }
-                if (type === 'series') return json({total_items: 1, data: page > 1 ? [] : [{id: '700', name: 'Série Test', cmd: '/media/series_700'}]});
+                if (type === 'series') {
+                    return json({total_items: 2, data: page > 1 ? [] : [
+                        {id: '700', name: 'Série Test', cmd: '/media/series_700'},
+                        {id: '800', name: 'Série Ministra', cmd: '/media/series_800'},
+                    ]});
+                }
                 return json({total_items: 0, data: []});
             }
             if (action === 'create_link') {

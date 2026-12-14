@@ -523,6 +523,7 @@ class SourceStore {
                 seriesId: series.seriesId,
                 stalkerHeadersJson: session.stalkerHeaders,
                 userAgent: this.settings.get().userAgent,
+                frenchOnly: source.frenchOnly !== false,
             });
             this.rememberToken(source, res.token);
             const episodes = res.episodes.map((e) => ({

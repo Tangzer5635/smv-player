@@ -64,7 +64,7 @@ test('SMV Player : parcours complet de l\'API', {skip: !media && 'ffmpeg absent'
         sourceId = created.data.source.id;
         const job = await waitForJob(api, created.data.jobId);
         assert.equal(job.status, 'done', job.error);
-        assert.deepEqual(job.result.counts, {live: 450, vod: 2, series: 1}, 'catégories FR uniquement');
+        assert.deepEqual(job.result.counts, {live: 450, vod: 2, series: 2}, 'catégories FR uniquement');
 
         const lib = await api.get(`/api/sources/${sourceId}/library`);
         assert.equal(lib.data.live.length, 450);
@@ -174,6 +174,19 @@ test('SMV Player : parcours complet de l\'API', {skip: !media && 'ffmpeg absent'
         assert.match(play.data.title, /S2 E2/);
         await fetch(smv.url + play.data.streamUrl, {headers: {Range: 'bytes=0-0'}});
         assert.ok(iptv.log.some((l) => l.path === '/movie/2.mp4' && l.query.includes('series=2')));
+    });
+
+    await t.test('séries Ministra 5 : series_id ignoré, saisons FR uniquement', async () => {
+        const res = await api.get(`/api/sources/${sourceId}/episodes?series=series:800`);
+        assert.equal(res.status, 200, JSON.stringify(res.data));
+        assert.equal(res.data.episodes.length, 40, '2 saisons FR × 20 épisodes (pages de 14)');
+        assert.deepEqual([...new Set(res.data.episodes.map((e) => e.season))], [1, 2]);
+        assert.ok(!iptv.log.some((l) => /series_id=800&p=2/.test(l.query || '')), 'catalogue non parcouru');
+        const last = res.data.episodes.at(-1);
+        assert.equal(last.episode, 20);
+        const play = await api.post(`/api/sources/${sourceId}/play`, {key: last.key});
+        assert.equal(play.status, 200, JSON.stringify(play.data));
+        assert.match(play.data.title, /S2 E20/);
     });
 
     await t.test('jeton du portail expiré : nouvelle session automatique', async () => {
