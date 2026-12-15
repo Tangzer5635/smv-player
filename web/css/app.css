@@ -254,6 +254,9 @@ textarea.input { min-height: 90px; resize: vertical; }
 .resume-card:hover .resume-play, .resume-card:focus-visible .resume-play { opacity: 1; }
 .resume-card .resume-play svg { width: 22px; height: 22px; }
 
+/* Indice « + N autres » sous une section de recherche */
+.more-hint { margin: 6px 2px 18px; font-size: 13px; color: var(--muted); }
+
 /* ── Lecteur ──────────────────────────────────────────────────────────────── */
 .player {
     position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 70vh;

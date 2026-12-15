@@ -7,6 +7,7 @@ import {renderAuth} from './views/auth.js';
 import {emptyLibrary, renderLive} from './views/live.js';
 import {renderCatalog} from './views/catalog.js';
 import {renderFavorites} from './views/favorites.js';
+import {renderSearch} from './views/search.js';
 import {renderSettings} from './views/settings.js';
 import {openSourceForm} from './views/source-form.js';
 import {loadNotifications, notifState, onNotifications, openNotifications} from './notifications.js';
@@ -18,6 +19,7 @@ const ROUTES = {
     direct: {title: 'Direct', icon: 'tv'},
     films: {title: 'Films', icon: 'film'},
     series: {title: 'Séries', icon: 'layers'},
+    recherche: {title: 'Recherche', icon: 'search'},
     favoris: {title: 'Favoris', icon: 'star'},
     reglages: {title: 'Réglages', icon: 'sliders'},
 };
@@ -149,6 +151,7 @@ function renderView() {
     if (name === 'direct') cleanup = renderLive(container, {...ctx, pending});
     else if (name === 'films') cleanup = renderCatalog(container, ctx, 'vod');
     else if (name === 'series') cleanup = renderCatalog(container, ctx, 'series');
+    else if (name === 'recherche') cleanup = renderSearch(container, ctx);
     else if (name === 'favoris') cleanup = renderFavorites(container, ctx);
 }
 
