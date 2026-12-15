@@ -45,6 +45,15 @@ function nextRunAt(times, from = new Date()) {
     return best;
 }
 
+// Raison d'échec courte et sans URL (affichée au propriétaire)
+function shortReason(text) {
+    return String(text || 'échec')
+        .replace(/https?:\/\/\S+/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80) || 'échec';
+}
+
 // Échantillon d'éléments représentatif (chaînes en priorité, sinon films)
 function sampleItems(source, n) {
     const live = source.items.filter((i) => i.contentType === 'live');
@@ -107,8 +116,14 @@ class SourceMonitor {
     }
 
     // ── Test d'une source ────────────────────────────────────────────────────
+    // On teste toutes les chaînes de l'échantillon (pas d'arrêt au premier succès)
+    // pour pouvoir dresser un rapport détaillé : lesquelles démarrent, lesquelles
+    // sont en panne. La source est « OK » dès qu'une chaîne démarre.
     async checkSource(source) {
-        const result = {id: source.id, name: source.name, owner: source.owner, type: source.type, tested: 0, okCount: 0, ok: false, error: null};
+        const result = {
+            id: source.id, name: source.name, owner: source.owner, type: source.type,
+            tested: 0, okCount: 0, ok: false, error: null, dead: [], samples: [],
+        };
         if (!source.items || !source.items.length) {
             result.error = 'bibliothèque vide';
             return result;
@@ -127,12 +142,14 @@ class SourceMonitor {
             } catch (err) {
                 probe = {ok: false, reason: err.message};
             }
+            result.samples.push({name: item.name, ok: !!probe.ok, reason: probe.ok ? null : shortReason(probe.reason)});
             if (probe.ok) {
                 result.okCount++;
                 result.ok = true;
-                break; // une chaîne qui démarre suffit à considérer la source active
+            } else {
+                result.dead.push(item.name);
+                if (!result.error) result.error = shortReason(probe.reason);
             }
-            if (!result.error) result.error = probe.reason || 'échec';
         }
         return result;
     }
@@ -167,6 +184,28 @@ class SourceMonitor {
         };
         await Promise.all(Array.from({length: SOURCE_CONCURRENCY}, worker));
 
+        // Transitions : on compare l'état de chaque source à sa dernière vérification
+        let healthChanged = false;
+        for (const r of results) {
+            const source = this.sources.get(r.id);
+            if (!source) continue;
+            const prev = source.health?.status || null;
+            const now = r.ok ? 'ok' : 'down';
+            r.wasOk = prev === 'ok';
+            r.transition = prev && prev !== now ? (now === 'ok' ? 'up' : 'down') : null;
+            source.health = {
+                status: now,
+                since: prev === now && source.health?.since ? source.health.since : Date.now(),
+                checkedAt: Date.now(),
+                tested: r.tested,
+                okCount: r.okCount,
+                deadCount: r.dead.length,
+                reason: r.ok ? null : r.error,
+            };
+            healthChanged = true;
+        }
+        if (healthChanged) this.sources.scheduleSave();
+
         // Regroupe par propriétaire et notifie chacun
         const byOwner = new Map();
         for (const r of results) {
@@ -182,12 +221,27 @@ class SourceMonitor {
             if (!list.length) continue;
             const ok = list.filter((r) => r.ok);
             const down = list.filter((r) => !r.ok);
+            const broke = list.filter((r) => r.transition === 'down');
+            const recovered = list.filter((r) => r.transition === 'up');
             const downNames = down.map((r) => r.name).slice(0, 6).join(', ');
-            const title = down.length ? `⚠️ ${ok.length}/${list.length} sources OK` : `✅ ${ok.length} source${ok.length > 1 ? 's' : ''} OK`;
-            const body = down.length
-                ? `${ok.length} OK · ${down.length} en panne : ${downNames}${down.length > 6 ? '…' : ''}`
-                : `Toutes tes sources répondent (${ok.length}).`;
-            summaries.push({owner, ok: ok.length, down: down.length, total: list.length, sources: list});
+
+            let title;
+            let body;
+            if (broke.length) {
+                title = broke.length === 1 ? `⚠️ ${broke[0].name} ne répond plus` : `⚠️ ${broke.length} sources tombées en panne`;
+                body = `${down.length}/${list.length} hors service : ${downNames}${down.length > 6 ? '…' : ''}`;
+            } else if (recovered.length) {
+                title = recovered.length === 1 ? `✅ ${recovered[0].name} de nouveau en ligne` : `✅ ${recovered.length} sources rétablies`;
+                body = down.length
+                    ? `${ok.length}/${list.length} OK · encore en panne : ${downNames}${down.length > 6 ? '…' : ''}`
+                    : `Toutes tes sources répondent (${ok.length}).`;
+            } else {
+                title = down.length ? `⚠️ ${ok.length}/${list.length} sources OK` : `✅ ${ok.length} source${ok.length > 1 ? 's' : ''} OK`;
+                body = down.length
+                    ? `${ok.length} OK · ${down.length} en panne : ${downNames}${down.length > 6 ? '…' : ''}`
+                    : `Toutes tes sources répondent (${ok.length}).`;
+            }
+            summaries.push({owner, ok: ok.length, down: down.length, total: list.length, broke: broke.length, recovered: recovered.length, sources: list});
             await this.notifications.notify(owner, {title, body, data: {type: 'monitor', ok: ok.length, down: down.length}}).catch(() => null);
         }
 

@@ -156,3 +156,69 @@ test('surveillance : échantillon de chaînes représentatif', () => {
     const vodOnly = {items: [{key: 'vod:1', contentType: 'vod'}, {key: 'vod:2', contentType: 'vod'}]};
     assert.deepEqual(sampleItems(vodOnly, 4).map((i) => i.key), ['vod:1', 'vod:2']);
 });
+
+test('surveillance : transitions (panne ↔ rétablie) et rapport détaillé', async () => {
+    const http = require('http');
+    const {SourceMonitor} = require('../server/monitor');
+    let mode = 'ok';
+    const srv = http.createServer((req, res) => {
+        if (mode === 'ok') {
+            res.writeHead(200, {'content-type': 'video/mp2t'});
+            res.end(Buffer.alloc(512, 0x47));
+        } else {
+            res.writeHead(403);
+            res.end('refusé');
+        }
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    try {
+        const source = {
+            id: 's1', name: 'Portail', owner: 'me', type: 'stalker',
+            items: [{key: 'live:1', name: 'C1', contentType: 'live'}, {key: 'live:2', name: 'C2', contentType: 'live'}],
+        };
+        const notes = [];
+        let saves = 0;
+        const monitor = new SourceMonitor({
+            sources: {
+                sources: [source],
+                get: (id) => (source.id === id ? source : null),
+                resolveStream: async () => ({url: `http://127.0.0.1:${port}/`, headers: {}}),
+                scheduleSave: () => {
+                    saves++;
+                },
+            },
+            auth: {allUsers: () => [{username: 'Me'}]},
+            settings: {get: () => ({monitorEnabled: true, monitorTimes: '12:00'})},
+            notifications: {notify: async (owner, n) => notes.push({owner, ...n})},
+            logger: {log() {}, error() {}},
+        });
+
+        // 1er passage : tout va bien, aucune transition
+        let r = await monitor.run({trigger: 'manual', ownerFilter: 'me'});
+        assert.deepEqual([r.ok, r.down, r.total], [1, 0, 1]);
+        assert.equal(source.health.status, 'ok');
+        assert.equal(r.sources[0].transition, null);
+        assert.equal(r.sources[0].okCount, 2, 'les 2 chaînes échantillonnées sont testées');
+        assert.match(notes.at(-1).title, /OK/);
+
+        // La source tombe en panne → transition « down » + rapport des chaînes mortes
+        mode = 'down';
+        r = await monitor.run({trigger: 'schedule', ownerFilter: 'me'});
+        assert.equal(r.down, 1);
+        assert.equal(source.health.status, 'down');
+        assert.equal(r.sources[0].transition, 'down');
+        assert.deepEqual(r.sources[0].dead, ['C1', 'C2']);
+        assert.match(notes.at(-1).title, /ne répond plus/);
+
+        // La source est rétablie → transition « up »
+        mode = 'ok';
+        r = await monitor.run({trigger: 'schedule', ownerFilter: 'me'});
+        assert.equal(source.health.status, 'ok');
+        assert.equal(r.sources[0].transition, 'up');
+        assert.match(notes.at(-1).title, /de nouveau en ligne/);
+        assert.ok(saves >= 3, 'l\'état de santé est persisté à chaque passage');
+    } finally {
+        await new Promise((r) => srv.close(r));
+    }
+});

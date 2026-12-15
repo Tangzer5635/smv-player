@@ -4,7 +4,7 @@ import {icon} from '../icons.js';
 import {QUALITIES} from '../player.js';
 import {clearLibraryCache, loadSources, prefs, savePrefs, selectInitialSource, selectSource, state, subscribe} from '../store.js';
 import {openSourceForm, refreshSource} from './source-form.js';
-import {disablePush, enablePush, pushStatus, pushSupported, runCheckNow} from '../notifications.js';
+import {disablePush, enablePush, notifState, pushStatus, pushSupported, runCheckNow} from '../notifications.js';
 
 const PROXY_SOURCES = {config: 'paramètres', env: 'variables d\'environnement', system: 'proxy système'};
 
@@ -66,6 +66,7 @@ export function renderSettings(root, ctx) {
             <div class="row">
                 <button class="btn btn-primary" data-notif-test>${icon('refresh')} Tester mes sources maintenant</button>
             </div>
+            <div class="monitor-report" data-monitor-report></div>
             <div class="field" style="margin-top:14px"><span>Notifications push sur cet appareil</span>
                 <div class="row">
                     <button type="button" class="btn" data-push-toggle disabled>Chargement…</button>
@@ -245,6 +246,40 @@ export function renderSettings(root, ctx) {
         }
     }
 
+    // Rapport détaillé de la dernière vérification (par source)
+    function renderReport() {
+        const box = $('[data-monitor-report]', root);
+        if (!box) return;
+        const monitor = notifState().monitor;
+        const report = monitor?.lastReport;
+        const list = report?.sources || [];
+        if (!list.length) {
+            box.innerHTML = '';
+            return;
+        }
+        const when = monitor?.lastRunAt ? timeAgo(monitor.lastRunAt) : '';
+        const rows = [...list].sort((a, b) => Number(a.ok) - Number(b.ok)).map((s) => {
+            const tested = s.tested || (s.samples ? s.samples.length : 0);
+            const detail = tested
+                ? `${s.okCount}/${tested} chaîne${tested > 1 ? 's' : ''} OK`
+                : (s.error || 'non testée');
+            const dead = (s.dead && s.dead.length)
+                ? html`<span class="mr-dead" title="${s.dead.join(', ')}">En panne : ${s.dead.slice(0, 3).join(', ')}${s.dead.length > 3 ? '…' : ''}</span>`
+                : '';
+            const badge = s.transition === 'down'
+                ? html`<span class="mr-badge down">vient de tomber</span>`
+                : s.transition === 'up' ? html`<span class="mr-badge up">rétablie</span>` : '';
+            return html`<li class="mr-row ${s.ok ? 'ok' : 'ko'}">
+                <span class="mr-dot"></span>
+                <span class="mr-main"><span class="mr-name">${s.name} ${badge}</span>
+                    <span class="mr-detail">${detail}${dead ? ' · ' : ''}${dead}</span></span>
+                <span class="mr-state">${s.ok ? 'OK' : 'En panne'}</span>
+            </li>`;
+        });
+        render(box, html`<div class="mr-head">Dernière vérification${when ? ` · ${when}` : ''}</div>
+            <ul class="mr-list">${rows}</ul>`);
+    }
+
     root.addEventListener('click', async (e) => {
         if (e.target.closest('[data-add]')) {
             openSourceForm();
@@ -258,6 +293,7 @@ export function renderSettings(root, ctx) {
             try {
                 const r = await runCheckNow();
                 toast(`${r.ok} source${r.ok > 1 ? 's' : ''} OK${r.down ? `, ${r.down} en panne` : ''}`, {type: r.down ? 'error' : 'ok'});
+                renderReport();
             } catch (err) {
                 toast(err.message, {type: 'error'});
             }
@@ -418,6 +454,7 @@ export function renderSettings(root, ctx) {
     drawSources();
     loadNetwork();
     refreshPush();
+    renderReport();
     drawSystem();
     systemTimer = setInterval(drawSystem, 5000);
     // Rafraîchit l'état des sources en cours de chargement

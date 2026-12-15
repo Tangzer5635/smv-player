@@ -257,6 +257,24 @@ textarea.input { min-height: 90px; resize: vertical; }
 /* Indice « + N autres » sous une section de recherche */
 .more-hint { margin: 6px 2px 18px; font-size: 13px; color: var(--muted); }
 
+/* Rapport détaillé de surveillance (réglages) */
+.monitor-report { margin-top: 14px; }
+.monitor-report:empty { display: none; }
+.mr-head { font-size: 12px; color: var(--muted); margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.04em; }
+.mr-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.mr-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--panel-2); }
+.mr-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: #e5484d; }
+.mr-row.ok .mr-dot { background: #46c56a; }
+.mr-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.mr-name { font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.mr-detail { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mr-dead { color: #e5825d; }
+.mr-state { flex: none; font-size: 12px; font-weight: 600; color: var(--muted); }
+.mr-row.ok .mr-state { color: #46c56a; }
+.mr-badge { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.03em; }
+.mr-badge.down { background: rgba(229, 72, 77, 0.18); color: #e5484d; }
+.mr-badge.up { background: rgba(70, 197, 106, 0.18); color: #46c56a; }
+
 /* ── Lecteur ──────────────────────────────────────────────────────────────── */
 .player {
     position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 70vh;
