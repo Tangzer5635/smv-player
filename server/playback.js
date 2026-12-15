@@ -959,4 +959,41 @@ class PlaybackManager {
     }
 }
 
-module.exports = {PlaybackManager, guessKind, QUALITIES};
+/**
+ * Teste qu'un flux démarre réellement (surveillance des sources) : une requête
+ * GET sur l'URL amont, puis on vérifie le code HTTP et qu'on reçoit bien des
+ * données vidéo (et non une page de blocage HTML).
+ * Retourne {ok, status, reason, kind}. Ne relaie rien : la connexion est coupée
+ * dès qu'on a de quoi décider.
+ */
+async function probeStream(url, headers, {timeoutMs = 15000} = {}) {
+    let upstream;
+    try {
+        upstream = await fetchUpstream(url, sanitizeHeaders(headers || {}), {timeoutMs});
+    } catch (err) {
+        return {ok: false, status: 0, reason: describeNetworkError(err, err.proxy)};
+    }
+    const {remoteRes, finalUrl} = upstream;
+    const status = remoteRes.statusCode || 0;
+    const contentType = remoteRes.headers['content-type'] || '';
+
+    if (status >= 400) {
+        remoteRes.destroy();
+        return {ok: false, status, reason: `HTTP ${status}`};
+    }
+    if (/text\/html/i.test(contentType)) {
+        const detail = summarizeBody(await readBodyPrefix(remoteRes, 64 * 1024));
+        return {ok: false, status, reason: `page de blocage${detail ? ` : ${detail}` : ''}`};
+    }
+    if (isPlaylistResponse(contentType, finalUrl)) {
+        remoteRes.destroy();
+        return {ok: true, status, kind: 'hls'};
+    }
+    const chunk = await readFirstChunk(remoteRes, Math.min(timeoutMs, 12000));
+    remoteRes.destroy();
+    if (!chunk || !chunk.length) return {ok: false, status, reason: 'flux vide'};
+    if (chunk[0] === 0x3c) return {ok: false, status, reason: 'réponse HTML'}; // '<' : page d'erreur sans type
+    return {ok: true, status, kind: guessKind(finalUrl, 'live'), contentType: sniffContentType(chunk) || contentType};
+}
+
+module.exports = {PlaybackManager, guessKind, QUALITIES, probeStream};

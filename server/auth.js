@@ -202,6 +202,12 @@ class AuthStore {
         return !!user && (user.role || 'admin') === 'admin';
     }
 
+    // Tous les comptes (copie) — pour les tâches qui balaient les utilisateurs
+    allUsers() {
+        this.reload();
+        return this.users.slice();
+    }
+
     // Administrateur principal : propriétaire des sources créées avant les comptes multiples
     primaryAdmin() {
         this.reload();

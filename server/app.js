@@ -12,6 +12,8 @@ const {SettingsStore} = require('./settings');
 const {SourceStore} = require('./sources');
 const {JobManager} = require('./jobs');
 const {PlaybackManager} = require('./playback');
+const {NotificationStore} = require('./notifications');
+const {SourceMonitor} = require('./monitor');
 const {serveImage} = require('./images');
 const net = require('./net');
 const {parseM3U} = require('./m3u');
@@ -103,6 +105,10 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
         tmpRoot: path.join(os.tmpdir(), 'smv-player-hls', String(process.pid)),
     });
     const startedAt = Date.now();
+
+    const notifications = new NotificationStore(dataDir, {publicUrl});
+    const monitor = new SourceMonitor({sources, auth, settings, notifications});
+    monitor.start();
 
     // ── Routes ───────────────────────────────────────────────────────────────
     const routes = [];
@@ -232,6 +238,7 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
             throw new HttpError(400, `Proxy invalide : ${err.message}`);
         }
         net.setConfiguredProxy(updated.httpProxy);
+        monitor.schedule();
         return updated;
     }, {admin: true});
 
@@ -363,6 +370,44 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
     }, {source: true});
 
     route('DELETE', '/api/play/:id', (c) => ({success: playback.stop(c.params.id)}));
+
+    // ── Notifications et surveillance des sources ───────────────────────────
+    route('GET', '/api/notifications', (c) => ({
+        items: notifications.list(ownerKey(c.user)),
+        unread: notifications.unreadCount(ownerKey(c.user)),
+        push: {enabled: notifications.pushEnabled(), vapidPublicKey: notifications.vapidPublicKey()},
+        monitor: monitor.info(ownerKey(c.user)),
+    }));
+
+    route('POST', '/api/notifications/read', async (c) => {
+        const {ids} = await c.body();
+        return {unread: notifications.markRead(ownerKey(c.user), Array.isArray(ids) ? ids.map(String) : null)};
+    });
+
+    route('DELETE', '/api/notifications', (c) => {
+        notifications.clear(ownerKey(c.user));
+        return {success: true};
+    });
+
+    route('POST', '/api/notifications/subscribe', async (c) => {
+        const {subscription} = await c.body();
+        const ok = notifications.subscribe(ownerKey(c.user), subscription);
+        if (!ok) throw new HttpError(400, notifications.pushEnabled() ? 'Abonnement invalide' : 'Notifications push indisponibles sur ce serveur');
+        return {success: true};
+    });
+
+    route('POST', '/api/notifications/unsubscribe', async (c) => {
+        const {endpoint} = await c.body();
+        notifications.unsubscribe(ownerKey(c.user), String(endpoint || ''));
+        return {success: true};
+    });
+
+    // Déclenche une vérification immédiate des sources du compte (tâche de fond)
+    route('POST', '/api/monitor/run', (c) => {
+        const owner = ownerKey(c.user);
+        const job = jobs.start('Vérification des sources', async () => monitor.run({trigger: 'manual', ownerFilter: owner}));
+        return {success: true, jobId: job.id};
+    });
 
     // ── Traitement d'une requête API ────────────────────────────────────────
     async function handleApi(req, res, url, ctx) {
@@ -506,9 +551,11 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
         playback.stopAll();
         sources.flush();
         jobs.stop();
+        monitor.stop();
+        notifications.save();
     }
 
-    return {handle, shutdown, auth, settings, sources, playback, ffmpegPath};
+    return {handle, shutdown, auth, settings, sources, playback, notifications, monitor, ffmpegPath};
 }
 
 module.exports = {createApp, deviceLabel};

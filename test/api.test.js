@@ -202,6 +202,33 @@ test('SMV Player : parcours complet de l\'API', {skip: !media && 'ffmpeg absent'
         assert.equal(res.data.programmes[0].title, 'Journal');
     });
 
+    await t.test('surveillance : vérification manuelle et notification', async () => {
+        const started = await api.post('/api/monitor/run', {});
+        assert.equal(started.status, 200, JSON.stringify(started.data));
+        const result = await waitForJob(api, started.data.jobId);
+        assert.equal(result.status, 'done', result.error);
+        assert.ok(result.result.total >= 1, 'au moins une source testée');
+        assert.ok(result.result.ok >= 1, 'une chaîne démarre sans erreur');
+
+        const notif = await api.get('/api/notifications');
+        assert.equal(notif.status, 200);
+        assert.ok(notif.data.items.length >= 1, 'une notification créée');
+        assert.equal(notif.data.unread, notif.data.items.length);
+        assert.match(notif.data.items[0].title, /OK/);
+        assert.deepEqual(notif.data.monitor.times, ['12:00', '20:00']);
+
+        const read = await api.post('/api/notifications/read', {});
+        assert.equal(read.data.unread, 0);
+    });
+
+    await t.test('surveillance : les notifications restent privées à chaque compte', async () => {
+        const bob = client(smv.url);
+        await bob.post('/api/register', {username: 'bob-notif', password: 'motdepasse'});
+        const notif = await bob.get('/api/notifications');
+        assert.equal(notif.status, 200);
+        assert.equal(notif.data.items.length, 0, 'aucune notification d\'un autre compte');
+    });
+
     await t.test('transcodage HLS : MPEG-2 réencodé en H.264 pour l\'iPhone', async () => {
         const res = await api.post(`/api/sources/${sourceId}/play`, {key: 'live:101', quality: '480p'});
         assert.equal(res.data.transcodeRequired, true);

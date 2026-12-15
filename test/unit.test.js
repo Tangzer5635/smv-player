@@ -127,3 +127,32 @@ test('stalker : commandes de lecture', () => {
     assert.equal(extractStreamId('ffmpeg http://localhost/ch/214864_'), '214864');
     assert.equal(extractStreamId('/media/file_900.mkv'), '');
 });
+
+const {parseTimes, nextRunAt, sampleItems} = require('../server/monitor');
+
+test('surveillance : horaires et prochain passage', () => {
+    assert.deepEqual(parseTimes('12:00,20:00'), [{h: 12, min: 0}, {h: 20, min: 0}]);
+    assert.deepEqual(parseTimes('7, 19:30'), [{h: 7, min: 0}, {h: 19, min: 30}]);
+    // Valeurs invalides → horaires par défaut
+    assert.deepEqual(parseTimes('bidon,99:99'), [{h: 12, min: 0}, {h: 20, min: 0}]);
+
+    const from = new Date('2026-01-10T13:00:00');
+    const next = new Date(nextRunAt([{h: 12, min: 0}, {h: 20, min: 0}], from));
+    assert.equal(next.getHours(), 20, 'prochain passage à 20h le jour même');
+    assert.equal(next.getDate(), 10);
+
+    const after = new Date(nextRunAt([{h: 12, min: 0}], new Date('2026-01-10T13:00:00')));
+    assert.equal(after.getDate(), 11, 'après l\'heure du jour → le lendemain');
+    assert.equal(after.getHours(), 12);
+});
+
+test('surveillance : échantillon de chaînes représentatif', () => {
+    const items = Array.from({length: 100}, (_, i) => ({key: `live:${i}`, contentType: 'live'}));
+    const source = {items};
+    const sample = sampleItems(source, 4);
+    assert.equal(sample.length, 4);
+    assert.equal(new Set(sample.map((i) => i.key)).size, 4, 'pas de doublon');
+    // Priorité aux chaînes ; repli sur les films si aucune chaîne
+    const vodOnly = {items: [{key: 'vod:1', contentType: 'vod'}, {key: 'vod:2', contentType: 'vod'}]};
+    assert.deepEqual(sampleItems(vodOnly, 4).map((i) => i.key), ['vod:1', 'vod:2']);
+});

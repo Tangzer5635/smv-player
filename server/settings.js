@@ -19,6 +19,9 @@ const DEFAULT_SETTINGS = {
     hlsVideoMode: 'copy',
     // Création de compte libre depuis la page de connexion
     allowSignup: true,
+    // Surveillance automatique des sources
+    monitorEnabled: true,
+    monitorTimes: '12:00,20:00',
 };
 
 const FIELDS = Object.keys(DEFAULT_SETTINGS);
@@ -46,6 +49,8 @@ class SettingsStore {
         clean.hlsVideoMode = clean.hlsVideoMode === 'h264' ? 'h264' : 'copy';
         clean.httpProxy = String(clean.httpProxy || '');
         clean.allowSignup = clean.allowSignup !== false;
+        clean.monitorEnabled = clean.monitorEnabled !== false;
+        clean.monitorTimes = String(clean.monitorTimes || DEFAULT_SETTINGS.monitorTimes).slice(0, 100);
         return clean;
     }
 

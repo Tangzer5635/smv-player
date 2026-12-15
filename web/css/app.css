@@ -503,3 +503,21 @@ textarea.input { min-height: 90px; resize: vertical; }
 .auth-switch { margin: 16px 0 0; text-align: center; font-size: 14px; color: var(--muted); }
 .auth-switch a { color: var(--accent); font-weight: 600; text-decoration: none; }
 .auth-switch a:hover { text-decoration: underline; }
+
+/* ── Cloche de notifications ───────────────────────────────────────────────── */
+.bell-btn { position: relative; }
+.bell-dot {
+    position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px;
+    padding: 0 4px; border-radius: 999px; background: var(--danger); color: #fff;
+    font-size: 10px; font-weight: 700; line-height: 16px; text-align: center;
+}
+.notif-panel { display: flex; flex-direction: column; gap: 12px; }
+.notif-head { display: flex; align-items: center; gap: 10px; justify-content: space-between; flex-wrap: wrap; }
+.notif-list { display: flex; flex-direction: column; gap: 8px; max-height: 55vh; overflow: auto; }
+.notif-item { padding: 10px 12px; border-radius: 12px; background: var(--panel-3, rgba(255,255,255,.04)); border-left: 3px solid transparent; }
+.notif-item.unread { border-left-color: var(--accent); background: rgba(var(--accent-rgb), .08); }
+.notif-title { font-weight: 700; font-size: 14px; }
+.notif-body { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.notif-time { color: var(--muted); font-size: 11px; margin-top: 4px; }
+.notif-foot { display: flex; justify-content: flex-end; }
+.btn-sm { padding: 6px 10px; font-size: 13px; }

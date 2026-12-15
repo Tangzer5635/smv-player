@@ -107,6 +107,14 @@ export const api = {
     play: (id, body) => request('POST', `/api/sources/${enc(id)}/play`, body),
     stopPlay: (id) => request('DELETE', `/api/play/${enc(id)}`).catch(() => null),
 
+    // Notifications / surveillance des sources
+    notifications: () => request('GET', '/api/notifications'),
+    markNotificationsRead: (ids) => request('POST', '/api/notifications/read', {ids: ids || null}),
+    clearNotifications: () => request('DELETE', '/api/notifications'),
+    subscribePush: (subscription) => request('POST', '/api/notifications/subscribe', {subscription}),
+    unsubscribePush: (endpoint) => request('POST', '/api/notifications/unsubscribe', {endpoint}),
+    runMonitor: () => request('POST', '/api/monitor/run', {}),
+
     // Suivi d'une tâche serveur (chargement d'une source)
     async waitJob(jobId, onProgress) {
         let failures = 0;

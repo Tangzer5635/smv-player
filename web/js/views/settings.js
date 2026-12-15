@@ -4,6 +4,7 @@ import {icon} from '../icons.js';
 import {QUALITIES} from '../player.js';
 import {clearLibraryCache, loadSources, prefs, savePrefs, selectInitialSource, selectSource, state, subscribe} from '../store.js';
 import {openSourceForm, refreshSource} from './source-form.js';
+import {disablePush, enablePush, pushStatus, pushSupported, runCheckNow} from '../notifications.js';
 
 const PROXY_SOURCES = {config: 'paramètres', env: 'variables d\'environnement', system: 'proxy système'};
 
@@ -57,6 +58,27 @@ export function renderSettings(root, ctx) {
                     <button data-value="direct" class="${prefs.mode === 'direct' ? 'active' : ''}">Toujours direct</button>
                 </div>
             </div>
+        </section>
+
+        <section class="panel">
+            <h2>${icon('bell')} Surveillance des sources</h2>
+            <p class="hint">Deux fois par jour, le serveur teste tes sources et t'envoie une notification « X sources OK, Y en panne ». Tu peux aussi lancer un test tout de suite.</p>
+            <div class="row">
+                <button class="btn btn-primary" data-notif-test>${icon('refresh')} Tester mes sources maintenant</button>
+            </div>
+            <div class="field" style="margin-top:14px"><span>Notifications push sur cet appareil</span>
+                <div class="row">
+                    <button type="button" class="btn" data-push-toggle disabled>Chargement…</button>
+                    <small class="hint" data-push-hint></small>
+                </div>
+            </div>
+            ${isAdmin ? html`<form data-monitor style="margin-top:8px">
+                <label class="check"><input type="checkbox" name="monitorEnabled" data-monitor-enabled> Surveillance automatique activée</label>
+                <label class="field"><span>Horaires (heure du serveur, séparés par une virgule)</span>
+                    <input class="input" name="monitorTimes" placeholder="12:00,20:00" autocapitalize="off"></label>
+                <div class="error-text" data-error></div>
+                <button class="btn">Enregistrer les horaires</button>
+            </form>` : ''}
         </section>
 
         ${isAdmin ? html`<section class="panel">
@@ -186,13 +208,79 @@ export function renderSettings(root, ctx) {
             for (const [k, v] of Object.entries(settings)) if (form[k]) form[k].value = v ?? '';
             const signup = $('[data-allow-signup]', root);
             if (signup) signup.checked = settings.allowSignup !== false;
+            const monitorForm = $('[data-monitor]', root);
+            if (monitorForm) {
+                monitorForm.monitorEnabled.checked = settings.monitorEnabled !== false;
+                monitorForm.monitorTimes.value = settings.monitorTimes || '12:00,20:00';
+            }
         } catch (_) {
+        }
+    }
+
+    async function refreshPush() {
+        const btn = $('[data-push-toggle]', root);
+        const hint = $('[data-push-hint]', root);
+        if (!btn) return;
+        if (!pushSupported()) {
+            btn.disabled = true;
+            btn.textContent = 'Non pris en charge';
+            hint.textContent = 'Ce navigateur ne gère pas les notifications push.';
+            return;
+        }
+        const status = await pushStatus();
+        btn.disabled = status === 'unsupported' || status === 'denied';
+        btn.dataset.state = status;
+        if (status === 'on') {
+            btn.textContent = 'Désactiver';
+            hint.textContent = 'Notifications push activées sur cet appareil ✓';
+        } else if (status === 'denied') {
+            btn.textContent = 'Bloqué';
+            hint.textContent = 'Autorisation refusée : réactive-la dans les réglages du navigateur.';
+        } else if (status === 'unsupported') {
+            btn.textContent = 'Indisponible';
+            hint.textContent = 'Notifications push non configurées sur le serveur.';
+        } else {
+            btn.textContent = 'Activer';
+            hint.textContent = 'Sur iPhone : ajoute d\'abord l\'app à l\'écran d\'accueil.';
         }
     }
 
     root.addEventListener('click', async (e) => {
         if (e.target.closest('[data-add]')) {
             openSourceForm();
+            return;
+        }
+        const testBtn = e.target.closest('[data-notif-test]');
+        if (testBtn) {
+            testBtn.disabled = true;
+            const label = testBtn.innerHTML;
+            testBtn.innerHTML = `<span class="spinner spinner-sm"></span> Test en cours…`;
+            try {
+                const r = await runCheckNow();
+                toast(`${r.ok} source${r.ok > 1 ? 's' : ''} OK${r.down ? `, ${r.down} en panne` : ''}`, {type: r.down ? 'error' : 'ok'});
+            } catch (err) {
+                toast(err.message, {type: 'error'});
+            }
+            testBtn.disabled = false;
+            testBtn.innerHTML = label;
+            return;
+        }
+        const pushBtn = e.target.closest('[data-push-toggle]');
+        if (pushBtn) {
+            const on = pushBtn.dataset.state === 'on';
+            pushBtn.disabled = true;
+            try {
+                if (on) {
+                    await disablePush();
+                    toast('Notifications push désactivées');
+                } else {
+                    await enablePush();
+                    toast('Notifications push activées', {type: 'ok'});
+                }
+            } catch (err) {
+                toast(err.message, {type: 'error'});
+            }
+            await refreshPush();
             return;
         }
         const q = e.target.closest('[data-quality] [data-value]');
@@ -286,6 +374,22 @@ export function renderSettings(root, ctx) {
         }
     });
 
+    $('[data-monitor]', root)?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const form = e.target;
+        const error = $('[data-error]', form);
+        error.textContent = '';
+        try {
+            await api.saveSettings({
+                monitorEnabled: form.monitorEnabled.checked,
+                monitorTimes: form.monitorTimes.value.trim() || '12:00,20:00',
+            });
+            toast('Surveillance enregistrée', {type: 'ok'});
+        } catch (err) {
+            error.textContent = err.message;
+        }
+    });
+
     $('[data-password]', root).addEventListener('submit', async (e) => {
         e.preventDefault();
         const form = e.target;
@@ -313,6 +417,7 @@ export function renderSettings(root, ctx) {
     });
     drawSources();
     loadNetwork();
+    refreshPush();
     drawSystem();
     systemTimer = setInterval(drawSystem, 5000);
     // Rafraîchit l'état des sources en cours de chargement

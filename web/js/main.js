@@ -9,6 +9,7 @@ import {renderCatalog} from './views/catalog.js';
 import {renderFavorites} from './views/favorites.js';
 import {renderSettings} from './views/settings.js';
 import {openSourceForm} from './views/source-form.js';
+import {loadNotifications, notifState, onNotifications, openNotifications} from './notifications.js';
 
 const app = document.getElementById('app');
 const player = new Player();
@@ -59,6 +60,7 @@ function renderShell() {
             <header class="topbar">
                 <h1 data-title></h1>
                 <span class="grow"></span>
+                <button class="icon-btn bell-btn" data-bell aria-label="Notifications">${icon('bell')}<span class="bell-dot" data-bell-dot hidden></span></button>
                 <button class="source-switch" data-switch hidden></button>
             </header>
             <main class="view" data-view></main>
@@ -66,7 +68,17 @@ function renderShell() {
     </div>`);
     ctx.scroller = $('[data-view]');
     $('[data-switch]').addEventListener('click', (e) => openSourceMenu(e.currentTarget));
+    $('[data-bell]').addEventListener('click', () => openNotifications());
+    updateBell();
     updateSourceSwitch();
+}
+
+function updateBell() {
+    const dot = $('[data-bell-dot]');
+    if (!dot) return;
+    const {unread} = notifState();
+    dot.hidden = !unread;
+    dot.textContent = unread > 9 ? '9+' : String(unread || '');
 }
 
 function updateSourceSwitch() {
@@ -190,7 +202,27 @@ async function boot() {
         toast(err.message, {type: 'error'});
     }
     renderView();
+    loadNotifications();
+    startNotificationsPolling();
 }
+
+// Rafraîchit le badge de la cloche : au réveil de l'onglet et toutes les 5 min
+let notifTimer = null;
+function startNotificationsPolling() {
+    clearInterval(notifTimer);
+    notifTimer = setInterval(() => {
+        if (document.visibilityState === 'visible') loadNotifications();
+    }, 5 * 60 * 1000);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') loadNotifications();
+    });
+    // Un push reçu demande au service worker de nous prévenir
+    navigator.serviceWorker?.addEventListener?.('message', (e) => {
+        if (e.data?.type === 'smv:notification') loadNotifications();
+    });
+}
+
+onNotifications(() => updateBell());
 
 subscribe((type) => {
     if (type === 'sources' || type === 'library') updateSourceSwitch();

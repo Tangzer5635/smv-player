@@ -225,6 +225,30 @@ Pensez aussi au débit montant de votre box : c'est lui qui limite la vidéo vue
 
 ---
 
+## 🔔 Surveillance des sources
+
+Deux fois par jour (par défaut **12h et 20h**, heure du serveur), SMV teste automatiquement
+chaque source : il résout quelques chaînes comme à la lecture et vérifie qu'une d'elles démarre
+sans erreur HTTP. Chaque compte reçoit alors une notification **« X sources OK, Y en panne »**,
+visible sur la cloche 🔔 en haut de l'application.
+
+- **Tester maintenant** : *Réglages → Surveillance des sources → Tester mes sources maintenant*
+  (ou le bouton dans le panneau de la cloche).
+- **Notifications push** sur le téléphone / PC : *Réglages → Surveillance → Activer*. Sur iPhone,
+  ajoutez d'abord l'app à l'écran d'accueil (iOS 16.4+), puis activez. Le push fonctionne en HTTPS
+  (c'est le cas derrière Caddy ou Cloudflare Tunnel) ; sans push, les notifications restent
+  disponibles dans l'application.
+- **Horaires et activation** (administrateur) : *Réglages → Surveillance*. Les horaires suivent le
+  fuseau du serveur — réglez `TZ=Europe/Paris` dans `.env` (déjà le cas par défaut).
+
+Rien n'est récupéré de l'extérieur : seules **vos** sources sont testées.
+
+Réglages avancés par variables d'environnement : `SMV_MONITOR_SAMPLE` (chaînes testées par source,
+défaut 4), `SMV_MONITOR_CONCURRENCY` (sources en parallèle, défaut 2), `SMV_MONITOR_TIMEOUT`
+(secondes par test, défaut 15).
+
+---
+
 ## 🛠️ Administration
 
 ```bash
