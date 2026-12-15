@@ -473,12 +473,45 @@ textarea.input { min-height: 90px; resize: vertical; }
     .input, select.input { font-size: 16px; } /* évite le zoom automatique de Safari */
 }
 
-/* iPhone en paysage : lecteur à gauche, chaînes à droite */
-@media (max-width: 1000px) and (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
-    .shell { grid-template-columns: var(--nav-w) minmax(0, 1fr); grid-template-rows: none; --nav-w: 70px; }
-    .nav { grid-row: auto; flex-direction: column; justify-content: flex-start; border-top: 0; border-right: 1px solid var(--line); padding: 8px 4px 8px calc(4px + var(--safe-left)); }
-    .nav-link { flex: 0; width: 60px; }
-    .topbar { display: none; }
+/* iPhone en paysage : nav latérale compacte, contenu dense, lecteur à gauche */
+@media (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+    .shell { grid-template-columns: var(--nav-w) minmax(0, 1fr); grid-template-rows: none; --nav-w: 66px; }
+    .nav {
+        grid-row: auto; flex-direction: column; justify-content: flex-start; gap: 2px;
+        border-top: 0; border-right: 1px solid var(--line);
+        padding: 6px 4px 6px calc(4px + var(--safe-left)); overflow-y: auto;
+    }
+    .nav-link { flex: 0 0 auto; width: 58px; padding: 7px 2px; font-size: 9px; }
+    .nav-link svg { width: 20px; height: 20px; }
+
+    /* Barre du haut conservée (cloche + source) mais fine */
+    .topbar {
+        display: flex; min-height: 44px;
+        padding: calc(4px + var(--safe-top)) calc(10px + var(--safe-right)) 4px 12px;
+    }
+    .topbar h1 { font-size: 15px; }
+
+    /* Espacements resserrés : la hauteur est très limitée */
+    .view-pad { padding: 10px 12px 20px; }
+    .settings { gap: 12px; }
+    .panel { padding: 12px 14px; }
+    .panel h2 { font-size: 15px; }
+    .panel > p.hint { margin-bottom: 10px; font-size: 12px; }
+    .section-title { margin: 16px 0 8px; font-size: 15px; }
+
+    /* Catalogue : affiches plus petites, plus par ligne, moins de défilement */
+    .grid { grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 12px; padding: 12px; }
+    .toolbar { padding: 8px 12px; }
+
+    /* Fiche film/série : plein écran, affiche réduite, épisodes accessibles */
+    .modal-backdrop { align-items: stretch; padding: 0; }
+    .modal, .modal.wide { width: 100%; max-width: none; max-height: 100dvh; border-radius: 0; padding: 14px calc(14px + var(--safe-right)) calc(14px + var(--safe-bottom)) calc(14px + var(--safe-left)); }
+    .modal-head { margin-bottom: 10px; }
+    .detail { grid-template-columns: 84px 1fr; gap: 14px; }
+    .detail h2 { font-size: 17px; }
+    .detail p { margin-bottom: 10px; max-height: 3.2em; overflow: auto; }
+
+    /* Direct : lecteur à gauche, liste des chaînes à droite */
     .live { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(220px, 1fr); height: 100%; }
     .live-stage { order: 0; position: static; overflow: auto; }
     .live-stage .player { max-height: none; height: 100%; aspect-ratio: auto; }
