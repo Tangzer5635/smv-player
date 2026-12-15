@@ -2,7 +2,7 @@ import {api} from './api.js';
 import {$, closeTopModal, html, popupMenu, render, toast} from './dom.js';
 import {icon} from './icons.js';
 import {Player} from './player.js';
-import {applyAccent, loadSources, selectInitialSource, selectSource, state, subscribe} from './store.js';
+import {applyAccent, loadSources, resumeAt, saveProgress, selectInitialSource, selectSource, state, subscribe} from './store.js';
 import {renderAuth} from './views/auth.js';
 import {emptyLibrary, renderLive} from './views/live.js';
 import {renderCatalog} from './views/catalog.js';
@@ -153,17 +153,47 @@ function renderView() {
 }
 
 // ── Lecture plein écran (films, épisodes) ───────────────────────────────────
+// target : {key, title, subtitle, logo, resumeAt?, series?, playlist?}
+// playlist : {items: [{key, title, subtitle, logo}], index} pour enchaîner les épisodes
 function openTheater(target) {
     if (!state.source) return;
-    closeTheater();
-    theater = document.createElement('div');
-    theater.className = 'theater';
-    document.body.appendChild(theater);
-    player.mount(theater);
-    player.on('close', closeTheater);
-    player.on('prev', null);
-    player.on('next', null);
-    player.play({...target, sourceId: state.source.id, live: false});
+    if (!theater) {
+        theater = document.createElement('div');
+        theater.className = 'theater';
+        document.body.appendChild(theater);
+        player.mount(theater);
+        player.on('close', closeTheater);
+    }
+    startTheater(target);
+}
+
+let theaterTarget = null;
+function startTheater(target) {
+    theaterTarget = target;
+    const pl = target.playlist || null;
+    const go = (delta) => {
+        if (!pl) return;
+        const next = pl.items[pl.index + delta];
+        if (!next) {
+            if (delta > 0) closeTheater(); // fin de la dernière vidéo
+            return;
+        }
+        startTheater({...next, playlist: {items: pl.items, index: pl.index + delta}, series: target.series});
+    };
+    player.on('prev', pl && pl.index > 0 ? () => go(-1) : null);
+    player.on('next', pl && pl.index < pl.items.length - 1 ? () => go(1) : null);
+    player.on('ended', pl ? () => go(1) : null);
+    // Progression : enregistrée pour « Reprendre la lecture »
+    player.on('progress', (position, duration) => saveProgress(
+        {key: target.key, name: target.title, logo: target.logo, series: target.series},
+        position, duration,
+    ));
+    player.play({
+        ...target,
+        sourceId: state.source.id,
+        live: false,
+        resumeAt: target.resumeAt ?? resumeAt(target.key) ?? 0,
+    });
 }
 
 function closeTheater() {
@@ -171,9 +201,29 @@ function closeTheater() {
     player.stop();
     theater.remove();
     theater = null;
+    theaterTarget = null;
     player.on('close', null);
+    player.on('prev', null);
+    player.on('next', null);
+    player.on('ended', null);
+    player.on('progress', null);
     if (currentRoute() === 'direct') renderView();
 }
+
+// Fermeture de l'onglet / passage en arrière-plan : on sauvegarde la position (keepalive)
+function flushTheaterProgress() {
+    if (!theaterTarget || !player.current || player.current.live) return;
+    const v = player.video;
+    if (!Number.isFinite(v.duration) || v.duration < 30) return;
+    saveProgress(
+        {key: theaterTarget.key, name: theaterTarget.title, logo: theaterTarget.logo, series: theaterTarget.series},
+        v.currentTime, v.duration, {keepalive: true},
+    );
+}
+window.addEventListener('pagehide', flushTheaterProgress);
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushTheaterProgress();
+});
 
 // ── Démarrage ───────────────────────────────────────────────────────────────
 async function boot() {

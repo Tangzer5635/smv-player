@@ -16,6 +16,10 @@ const {readJsonFile, writeJsonFileSync} = require('./utils');
 
 const COLORS = ['#7c5cff', '#00b894', '#e17055', '#0984e3', '#e84393', '#fdcb6e'];
 const HISTORY_MAX = 30;
+const PROGRESS_MAX = 60;
+// En-dessous de 15 s : trop tôt pour « reprendre » ; au-dessus de 92 % : considéré terminé
+const PROGRESS_MIN_SECONDS = 15;
+const PROGRESS_DONE_RATIO = 0.92;
 // Épisodes : frais pendant 1 h, puis servis tout de suite (et rafraîchis en arrière-plan) jusqu'à 24 h
 const EPISODE_CACHE_MS = 60 * 60 * 1000;
 const EPISODE_STALE_MS = 24 * 60 * 60 * 1000;
@@ -447,6 +451,7 @@ class SourceStore {
                 unchanged: true,
                 favorites: source.favorites,
                 history: source.history,
+                resume: this.resumeList(source),
             };
         }
         const live = [];
@@ -464,7 +469,50 @@ class SourceStore {
             series,
             favorites: source.favorites,
             history: source.history,
+            resume: this.resumeList(source),
         };
+    }
+
+    // ── Reprendre la lecture (films & épisodes) ─────────────────────────────
+    // Progression stockée par clé d'élément, avec un libellé pour l'afficher sans
+    // recharger la série (les épisodes ne sont pas dans source.items).
+    setProgress(source, key, {position, duration, name, logo, series} = {}) {
+        if (!key) return source.progress || {};
+        const pos = Math.max(0, Number(position) || 0);
+        const dur = Math.max(0, Number(duration) || 0);
+        source.progress = source.progress || {};
+        const finished = dur > 0 && pos / dur >= PROGRESS_DONE_RATIO;
+        if (finished || pos < PROGRESS_MIN_SECONDS) {
+            delete source.progress[key];
+        } else {
+            source.progress[key] = {
+                position: pos,
+                duration: dur,
+                at: Date.now(),
+                name: String(name || source.progress[key]?.name || '').slice(0, 200),
+                logo: String(logo || source.progress[key]?.logo || '').slice(0, 500),
+                ...(series ? {series: String(series)} : source.progress[key]?.series ? {series: source.progress[key].series} : {}),
+            };
+            // Ne garder que les plus récents
+            const entries = Object.entries(source.progress).sort((a, b) => b[1].at - a[1].at);
+            if (entries.length > PROGRESS_MAX) {
+                source.progress = Object.fromEntries(entries.slice(0, PROGRESS_MAX));
+            }
+        }
+        this.scheduleSave();
+        return source.progress;
+    }
+
+    resumeList(source) {
+        const progress = source.progress || {};
+        return Object.entries(progress)
+            .map(([key, p]) => ({key, ...p}))
+            .sort((a, b) => b.at - a.at)
+            .slice(0, 24);
+    }
+
+    progressFor(source, key) {
+        return (source.progress || {})[key] || null;
     }
 
     setFavorites(source, keys) {

@@ -189,6 +189,37 @@ test('SMV Player : parcours complet de l\'API', {skip: !media && 'ffmpeg absent'
         assert.match(play.data.title, /S2 E20/);
     });
 
+    await t.test('reprendre la lecture : progression enregistrée, terminée, oubliée', async () => {
+        // Progression en cours → présente dans la bibliothèque (Continuer à regarder)
+        let res = await api.put(`/api/sources/${sourceId}/progress`, {
+            key: 'vod:901', position: 600, duration: 2400, name: 'Film test', logo: 'http://x/p.jpg',
+        });
+        assert.equal(res.status, 200);
+        let lib = await api.get(`/api/sources/${sourceId}/library`);
+        let r = lib.data.resume.find((e) => e.key === 'vod:901');
+        assert.ok(r, 'reprise présente');
+        assert.deepEqual([r.position, r.duration, r.name], [600, 2400, 'Film test']);
+        assert.ok(!JSON.stringify(lib.data.resume).includes('password'), 'pas de secret dans la reprise');
+
+        // Épisode : le nom de la série est conservé pour l'afficher sans recharger
+        await api.put(`/api/sources/${sourceId}/progress`, {
+            key: 'ep:42', position: 120, duration: 1500, name: 'Ma série', series: 'Ma série',
+        });
+        lib = await api.get(`/api/sources/${sourceId}/library`);
+        assert.equal(lib.data.resume.find((e) => e.key === 'ep:42')?.series, 'Ma série');
+        assert.equal(lib.data.resume[0].key, 'ep:42', 'le plus récent en tête');
+
+        // Film quasiment terminé (≥ 92 %) → retiré de la reprise
+        await api.put(`/api/sources/${sourceId}/progress`, {key: 'vod:901', position: 2300, duration: 2400});
+        lib = await api.get(`/api/sources/${sourceId}/library`);
+        assert.ok(!lib.data.resume.some((e) => e.key === 'vod:901'), 'film terminé oublié');
+
+        // Position trop courte (< 15 s) → non enregistrée
+        await api.put(`/api/sources/${sourceId}/progress`, {key: 'ep:42', position: 3, duration: 1500});
+        lib = await api.get(`/api/sources/${sourceId}/library`);
+        assert.ok(!lib.data.resume.some((e) => e.key === 'ep:42'), 'début à peine entamé oublié');
+    });
+
     await t.test('jeton du portail expiré : nouvelle session automatique', async () => {
         iptv.revokeTokens();
         const before = iptv.log.filter((l) => (l.query || '').includes('action=handshake')).length;

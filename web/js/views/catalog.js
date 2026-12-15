@@ -1,7 +1,15 @@
 import {api} from '../api.js';
-import {$, html, imgUrl, initials, modal, normalize, render, renderIncremental} from '../dom.js';
+import {$, formatClock, html, imgUrl, initials, modal, normalize, render, renderIncremental} from '../dom.js';
 import {icon} from '../icons.js';
-import {isFavorite, state, subscribe, toggleFavorite} from '../store.js';
+import {isFavorite, progressOf, resumeAt, state, subscribe, toggleFavorite} from '../store.js';
+
+// Barre de progression (reprise) pour un film ou un épisode
+function progressBar(key) {
+    const p = progressOf(key);
+    if (!p || !p.duration) return '';
+    const pct = Math.min(100, Math.max(2, (p.position / p.duration) * 100));
+    return html`<span class="progress progress-mini"><span style="width:${pct.toFixed(1)}%"></span></span>`;
+}
 
 // Épisodes déjà affichés : la fiche se rouvre instantanément (le serveur garde aussi un cache)
 const EPISODES_TTL_MS = 10 * 60 * 1000;
@@ -77,17 +85,25 @@ export function openDetail(entry, ctx) {
                 </div>
                 ${entry.description ? html`<p>${entry.description}</p>` : ''}
                 <div class="row">
-                    ${isSeries ? '' : html`<button class="btn btn-primary" data-play>${icon('play')} Lire</button>`}
+                    ${isSeries ? '' : (resumeAt(entry.key)
+                        ? html`<button class="btn btn-primary" data-play>${icon('play')} Reprendre à ${formatClock(resumeAt(entry.key) * 1000)}</button>
+                               <button class="btn" data-play-start>${icon('rewind')} Depuis le début</button>`
+                        : html`<button class="btn btn-primary" data-play>${icon('play')} Lire</button>`)}
                     <button class="btn" data-fav>${icon(isFavorite(entry.key) ? 'starFill' : 'star')} ${isFavorite(entry.key) ? 'Retirer des favoris' : 'Ajouter aux favoris'}</button>
                 </div>
                 ${isSeries ? html`<div data-episodes><div class="row" style="margin-top:18px"><div class="spinner spinner-sm"></div> Chargement des épisodes…</div></div>` : ''}
             </div>
         </div>`,
         onMount: (el) => {
-            el.querySelector('[data-play]')?.addEventListener('click', () => {
+            const playFilm = (fromStart) => {
                 m.close();
-                ctx.openTheater({key: entry.key, title: entry.name, subtitle: entry.year || entry.category, logo: entry.logo});
-            });
+                ctx.openTheater({
+                    key: entry.key, title: entry.name, subtitle: entry.year || entry.category, logo: entry.logo,
+                    ...(fromStart ? {resumeAt: 0} : {}),
+                });
+            };
+            el.querySelector('[data-play]')?.addEventListener('click', () => playFilm(false));
+            el.querySelector('[data-play-start]')?.addEventListener('click', () => playFilm(true));
             const favBtn = el.querySelector('[data-fav]');
             favBtn.addEventListener('click', async () => {
                 await toggleFavorite(entry.key);
@@ -103,13 +119,20 @@ export function openDetail(entry, ctx) {
                 }
                 const ep = e.target.closest('[data-episode]');
                 if (ep) {
-                    const found = episodes.find((x) => x.key === ep.dataset.episode);
+                    // Liste de la saison affichée → enchaînement automatique des épisodes
+                    const seasonList = episodes.filter((x) => String(x.season ?? '') === season);
+                    const idx = Math.max(0, seasonList.findIndex((x) => x.key === ep.dataset.episode));
+                    const toTarget = (e2) => ({
+                        key: e2.key,
+                        title: entry.name,
+                        subtitle: `${e2.season ? `Saison ${e2.season} · ` : ''}Épisode ${e2.episode}${e2.title && !/^Épisode \d+$/.test(e2.title) ? ` · ${e2.title}` : ''}`,
+                        logo: e2.logo || entry.logo,
+                    });
                     m.close();
                     ctx.openTheater({
-                        key: found.key,
-                        title: entry.name,
-                        subtitle: `${found.season ? `Saison ${found.season} · ` : ''}Épisode ${found.episode}${found.title && !/^Épisode \d+$/.test(found.title) ? ` · ${found.title}` : ''}`,
-                        logo: entry.logo,
+                        ...toTarget(seasonList[idx]),
+                        series: entry.name,
+                        playlist: {items: seasonList.map(toTarget), index: idx},
                     });
                 }
             });
@@ -131,7 +154,7 @@ export function openDetail(entry, ctx) {
             <div class="episodes" style="margin-top:12px">${list.map((e) => html`
                 <button class="episode" data-episode="${e.key}">
                     <span class="n">E${e.episode}</span>
-                    <span class="t">${e.title}</span>
+                    <span class="t">${e.title}${progressBar(e.key)}</span>
                     ${icon('play')}
                 </button>`)}</div>`);
     }

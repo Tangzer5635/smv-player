@@ -325,6 +325,13 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
         return {favorites: sources.setFavorites(c.source, Array.isArray(keys) ? keys : [])};
     }, {source: true});
 
+    // Reprendre la lecture : position mémorisée d'un film ou d'un épisode
+    route('PUT', '/api/sources/:id/progress', async (c) => {
+        const {key, position, duration, name, logo, series} = await c.body();
+        sources.setProgress(c.source, String(key || ''), {position, duration, name, logo, series});
+        return {success: true};
+    }, {source: true});
+
     route('GET', '/api/sources/:id/episodes', async (c) => {
         try {
             const episodes = await sources.episodes(c.source, String(c.url.searchParams.get('series') || ''));

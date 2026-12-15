@@ -192,6 +192,7 @@ export class Player {
         });
         v.addEventListener('pause', () => {
             if (this.current && this.el.dataset.state === 'playing') this.setState('paused');
+            this.reportProgress({force: true});
         });
         v.addEventListener('waiting', () => {
             if (this.el.dataset.state === 'playing') {
@@ -199,9 +200,18 @@ export class Player {
                 this.setMessage('loading', 'Mise en mémoire tampon…');
             }
         });
-        v.addEventListener('timeupdate', () => this.updateSeek());
+        v.addEventListener('loadedmetadata', () => this.applyResume());
+        v.addEventListener('timeupdate', () => {
+            this.updateSeek();
+            this.reportProgress();
+        });
         v.addEventListener('durationchange', () => this.updateSeek());
-        v.addEventListener('ended', () => this.setState('paused'));
+        v.addEventListener('ended', () => {
+            this.reportProgress({force: true, ended: true});
+            // Film/épisode terminé : enchaîne sur le suivant si une liste est fournie
+            if (!this.current?.live && this.handlers.ended) this.handlers.ended();
+            else this.setState('paused');
+        });
         v.addEventListener('error', () => {
             if (this.engine !== 'native' || !v.getAttribute('src')) return;
             this.failCurrent?.(this.mediaErrorText());
@@ -220,6 +230,30 @@ export class Player {
     mediaErrorText() {
         const code = this.video.error?.code;
         return {1: 'lecture interrompue', 2: 'erreur réseau', 3: 'erreur de décodage', 4: 'format non supporté'}[code] || 'erreur de lecture';
+    }
+
+    // Reprise : se positionne à la seconde mémorisée, une seule fois par lecture
+    applyResume() {
+        if (!this.resumeAt || this.resumeApplied) return;
+        const dur = this.video.duration;
+        if (Number.isFinite(dur) && this.resumeAt < dur - 5) {
+            try {
+                this.video.currentTime = this.resumeAt;
+            } catch (_) {
+            }
+        }
+        this.resumeApplied = true;
+    }
+
+    // Remonte la position au reste de l'app (store) pour « Reprendre la lecture »
+    // ended : le film/épisode est allé au bout (marqué terminé). force : ignore le throttle.
+    reportProgress({force = false, ended = false} = {}) {
+        const v = this.video;
+        if (!this.current || this.current.live || !Number.isFinite(v.duration) || v.duration < 30) return;
+        const now = Date.now();
+        if (!force && now - (this.lastProgressAt || 0) < 8000) return;
+        this.lastProgressAt = now;
+        this.handlers.progress?.(ended ? v.duration : v.currentTime, v.duration);
     }
 
     action(name) {
@@ -378,6 +412,9 @@ export class Player {
             this.retries = 0;
             this.preferHls = false;
             this.lastError = '';
+            this.resumeAt = Number(target.resumeAt) || 0;
+            this.resumeApplied = false;
+            this.lastProgressAt = 0;
         }
 
         this.el.classList.toggle('is-live', !!target.live);
@@ -415,6 +452,7 @@ export class Player {
     }
 
     stop() {
+        this.reportProgress({force: true});
         this.token++;
         this.teardownEngine();
         if (this.playback) api.stopPlay(this.playback.id);

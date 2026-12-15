@@ -36,6 +36,8 @@ export const state = {
     index: new Map(),
     favorites: new Set(),
     history: [],
+    resume: [],
+    progress: new Map(),
 };
 
 const listeners = new Set();
@@ -159,6 +161,7 @@ export async function selectSource(id) {
     state.index = indexLibrary(library);
     state.favorites = new Set(library.favorites || []);
     state.history = library.history || [];
+    setResume(library.resume || []);
     savePrefs({sourceId: source.id});
     applyAccent(source.color);
     emit('library');
@@ -209,6 +212,45 @@ export async function toggleFavorite(key) {
 export function noteHistory(key) {
     state.history = [{key, at: Date.now()}, ...state.history.filter((h) => h.key !== key)].slice(0, 30);
     emit('history');
+}
+
+// ── Reprendre la lecture ─────────────────────────────────────────────────────
+function setResume(list) {
+    state.resume = list;
+    state.progress = new Map(list.map((e) => [e.key, e]));
+}
+
+export function progressOf(key) {
+    return state.progress.get(key) || null;
+}
+
+// Position de reprise en secondes (null si rien ou quasiment terminé)
+export function resumeAt(key) {
+    const p = state.progress.get(key);
+    if (!p || p.position < 15) return null;
+    if (p.duration && p.position / p.duration >= 0.92) return null;
+    return p.position;
+}
+
+// Enregistre la progression (local + serveur). keepalive pour la fermeture d'onglet.
+export function saveProgress({key, name, logo, series}, position, duration, {keepalive = false} = {}) {
+    if (!state.source || !key) return;
+    const pos = Number(position) || 0;
+    const dur = Number(duration) || 0;
+    const finished = dur > 0 && pos / dur >= 0.92;
+    if (finished || pos < 15) {
+        if (state.progress.has(key)) {
+            state.progress.delete(key);
+            state.resume = state.resume.filter((e) => e.key !== key);
+            emit('resume');
+        }
+    } else {
+        const entry = {key, position: pos, duration: dur, at: Date.now(), name, logo, series};
+        state.progress.set(key, entry);
+        state.resume = [entry, ...state.resume.filter((e) => e.key !== key)].slice(0, 24);
+        emit('resume');
+    }
+    api.saveProgress(state.source.id, {key, position: pos, duration: dur, name, logo, series}, {keepalive}).catch(() => null);
 }
 
 export function item(key) {

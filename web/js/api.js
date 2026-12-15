@@ -42,7 +42,7 @@ export const pins = {
     },
 };
 
-async function request(method, path, body) {
+async function request(method, path, body, {keepalive = false} = {}) {
     const headers = {};
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     const sourceId = /^\/api\/sources\/([^/]+)/.exec(path)?.[1];
@@ -56,6 +56,7 @@ async function request(method, path, body) {
             body: body !== undefined ? JSON.stringify(body) : undefined,
             credentials: 'same-origin',
             cache: 'no-store',
+            keepalive,
         });
     } catch (_) {
         throw new ApiError('Serveur injoignable — vérifiez la connexion', 0);
@@ -102,6 +103,7 @@ export const api = {
     unlock: (id) => request('POST', `/api/sources/${enc(id)}/unlock`, {}),
     library: (id, since) => request('GET', `/api/sources/${enc(id)}/library${since ? `?since=${enc(since)}` : ''}`),
     setFavorites: (id, keys) => request('PUT', `/api/sources/${enc(id)}/favorites`, {keys}),
+    saveProgress: (id, body, {keepalive = false} = {}) => request('PUT', `/api/sources/${enc(id)}/progress`, body, {keepalive}),
     episodes: (id, seriesKey) => request('GET', `/api/sources/${enc(id)}/episodes?series=${enc(seriesKey)}`),
     epg: (id, key) => request('GET', `/api/sources/${enc(id)}/epg?key=${enc(key)}`),
     play: (id, body) => request('POST', `/api/sources/${enc(id)}/play`, body),
