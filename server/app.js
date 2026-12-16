@@ -378,6 +378,51 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
 
     route('DELETE', '/api/play/:id', (c) => ({success: playback.stop(c.params.id)}));
 
+    // Téléchargement hors-ligne : résout le fichier (films, épisodes) et renvoie
+    // une URL de flux que le client enregistre dans le navigateur. Le direct et
+    // les playlists ne sont pas téléchargeables.
+    route('POST', '/api/sources/:id/download', async (c) => {
+        const key = String((await c.body()).key || '');
+        if (key.startsWith('live:')) throw new HttpError(400, 'Le direct ne peut pas être téléchargé');
+        let resolved;
+        try {
+            resolved = await sources.resolveStream(c.source, key);
+        } catch (err) {
+            throw new HttpError(502, err.message);
+        }
+        const {item, url, fallbackUrls, headers} = resolved;
+        const description = playback.create({
+            url,
+            fallbackUrls,
+            headers,
+            contentType: 'vod',
+            quality: 'source',
+            meta: {
+                title: item.name,
+                source: c.source.name,
+                client: c.ctx.ip,
+                device: deviceLabel(c.req.headers['user-agent']),
+                owner: ownerKey(c.user),
+                user: c.user.username,
+                download: true,
+            },
+        });
+        // Seuls les fichiers progressifs (mp4, mkv…) sont enregistrables ; pas les
+        // playlists HLS ni les flux TS continus.
+        if (!['mp4', 'file'].includes(description.kind)) {
+            playback.stop(description.id);
+            throw new HttpError(415, 'Ce format ne peut pas être enregistré hors-ligne');
+        }
+        return {
+            success: true,
+            title: item.name,
+            streamUrl: description.streamUrl,
+            kind: description.kind,
+            mime: description.kind === 'mp4' ? 'video/mp4' : 'application/octet-stream',
+            playsEverywhere: description.kind === 'mp4',
+        };
+    }, {source: true});
+
     // ── Notifications et surveillance des sources ───────────────────────────
     route('GET', '/api/notifications', (c) => ({
         items: notifications.list(ownerKey(c.user)),

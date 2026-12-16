@@ -370,6 +370,30 @@ textarea.input { min-height: 90px; resize: vertical; }
 .episode .n { width: 40px; flex-shrink: 0; font-weight: 800; color: var(--accent); font-variant-numeric: tabular-nums; }
 .episode .t { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .episode svg { color: var(--muted); }
+.episode-row { display: flex; align-items: center; gap: 8px; }
+.episode-row .episode { flex: 1; min-width: 0; }
+
+/* ── Téléchargement hors-ligne ───────────────────────────────────────────── */
+.dl-btn.dl-done { color: #46c56a; border-color: rgba(70, 197, 106, 0.4); }
+.dl-btn[data-state="downloading"] { color: var(--accent); }
+.dl-btn.dl-compact { flex: none; width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; }
+.dl-btn.dl-compact.dl-done { background: rgba(70, 197, 106, 0.12); }
+
+.dl-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.dl-item { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: var(--radius-sm); background: var(--panel-2); }
+.dl-play { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; background: transparent; border: 0; text-align: left; color: inherit; padding: 0; }
+.dl-thumb { position: relative; flex: none; width: 64px; height: 40px; border-radius: 8px; overflow: hidden; background: var(--panel-3); display: flex; align-items: center; justify-content: center; }
+.dl-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.dl-thumb .initials { font-size: 11px; color: var(--muted); padding: 0 4px; text-align: center; }
+.dl-go { position: absolute; inset: 0; margin: auto; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.5); color: #fff; border-radius: 50%; opacity: 0; transition: opacity 0.15s; }
+.dl-go svg { width: 14px; height: 14px; }
+.dl-play:hover .dl-go { opacity: 1; }
+.dl-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.dl-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
+.dl-sub { font-size: 12px; color: var(--muted); }
+.dl-warn { color: #e5a23d; display: inline-flex; }
+.dl-warn svg { width: 14px; height: 14px; }
+.dl-item.downloading .progress { margin-top: 4px; }
 
 /* ── Favoris ──────────────────────────────────────────────────────────────── */
 .section-title { display: flex; align-items: center; gap: 10px; margin: 26px 0 12px; font-size: 17px; }

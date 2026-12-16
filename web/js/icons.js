@@ -40,6 +40,8 @@ const paths = {
     database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
     alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
     check: '<path d="M20 6 9 17l-5-5"/>',
+    download: '<path d="M12 3v12M8 11l4 4 4-4M5 21h14"/>',
+    offline: '<path d="M12 3v12M8 11l4 4 4-4"/><path d="M4 21h16"/><path d="M3 3l18 18"/>',
 };
 
 export function icon(name, extraClass = '') {

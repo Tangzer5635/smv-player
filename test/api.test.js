@@ -183,6 +183,23 @@ test('SMV Player : parcours complet de l\'API', {skip: !media && 'ffmpeg absent'
         assert.equal(iptv.log.filter((l) => l.path === '/blocked').length, before, 'fournisseur non resollicité');
     });
 
+    await t.test('téléchargement hors-ligne : fichier servi, direct refusé', async () => {
+        // Film MP4 → descripteur de téléchargement + fichier récupérable
+        const info = await api.post(`/api/sources/${sourceId}/download`, {key: 'vod:901'});
+        assert.equal(info.status, 200, JSON.stringify(info.data));
+        assert.equal(info.data.kind, 'mp4');
+        assert.equal(info.data.mime, 'video/mp4');
+        assert.ok(info.data.streamUrl.startsWith('/s/'));
+        const file = await fetch(smv.url + info.data.streamUrl);
+        assert.equal(file.status, 200);
+        assert.ok(Number(file.headers.get('content-length')) > 0, 'taille connue pour la progression');
+        await file.body.cancel();
+
+        // Le direct n'est pas téléchargeable
+        const live = await api.post(`/api/sources/${sourceId}/download`, {key: 'live:100'});
+        assert.equal(live.status, 400);
+    });
+
     await t.test('VOD MP4 : requêtes partielles (avance rapide)', async () => {
         const res = await api.post(`/api/sources/${sourceId}/play`, {key: 'vod:901'});
         assert.equal(res.data.kind, 'mp4');

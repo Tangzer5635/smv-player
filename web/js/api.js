@@ -107,6 +107,7 @@ export const api = {
     episodes: (id, seriesKey) => request('GET', `/api/sources/${enc(id)}/episodes?series=${enc(seriesKey)}`),
     epg: (id, key) => request('GET', `/api/sources/${enc(id)}/epg?key=${enc(key)}`),
     play: (id, body) => request('POST', `/api/sources/${enc(id)}/play`, body),
+    downloadInfo: (id, key) => request('POST', `/api/sources/${enc(id)}/download`, {key}),
     stopPlay: (id) => request('DELETE', `/api/play/${enc(id)}`).catch(() => null),
 
     // Notifications / surveillance des sources

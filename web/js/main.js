@@ -8,7 +8,9 @@ import {emptyLibrary, renderLive} from './views/live.js';
 import {renderCatalog} from './views/catalog.js';
 import {renderFavorites} from './views/favorites.js';
 import {renderSearch} from './views/search.js';
+import {renderDownloads} from './views/downloads.js';
 import {renderSettings} from './views/settings.js';
+import {initOffline, isDownloaded, listDownloads, offlineId, offlineUrl} from './offline.js';
 import {openSourceForm} from './views/source-form.js';
 import {loadNotifications, notifState, onNotifications, openNotifications} from './notifications.js';
 
@@ -21,6 +23,7 @@ const ROUTES = {
     series: {title: 'Séries', icon: 'layers'},
     recherche: {title: 'Recherche', icon: 'search'},
     favoris: {title: 'Favoris', icon: 'star'},
+    telechargements: {title: 'Téléchargements', icon: 'download'},
     reglages: {title: 'Réglages', icon: 'sliders'},
 };
 
@@ -144,6 +147,10 @@ function renderView() {
         cleanup = renderSettings(container, ctx);
         return;
     }
+    if (name === 'telechargements') {
+        cleanup = renderDownloads(container, ctx); // disponible même hors-ligne
+        return;
+    }
     if (!state.library) {
         cleanup = emptyLibrary(container, {onAdd: () => openSourceForm()});
         return;
@@ -159,7 +166,7 @@ function renderView() {
 // target : {key, title, subtitle, logo, resumeAt?, series?, playlist?}
 // playlist : {items: [{key, title, subtitle, logo}], index} pour enchaîner les épisodes
 function openTheater(target) {
-    if (!state.source) return;
+    if (!state.source && !target.sourceId) return;
     if (!theater) {
         theater = document.createElement('div');
         theater.className = 'theater';
@@ -171,8 +178,9 @@ function openTheater(target) {
 }
 
 let theaterTarget = null;
-function startTheater(target) {
+async function startTheater(target) {
     theaterTarget = target;
+    const sourceId = target.sourceId || state.source?.id || null;
     const pl = target.playlist || null;
     const go = (delta) => {
         if (!pl) return;
@@ -181,7 +189,7 @@ function startTheater(target) {
             if (delta > 0) closeTheater(); // fin de la dernière vidéo
             return;
         }
-        startTheater({...next, playlist: {items: pl.items, index: pl.index + delta}, series: target.series});
+        startTheater({...next, sourceId, playlist: {items: pl.items, index: pl.index + delta}, series: target.series});
     };
     player.on('prev', pl && pl.index > 0 ? () => go(-1) : null);
     player.on('next', pl && pl.index < pl.items.length - 1 ? () => go(1) : null);
@@ -191,10 +199,25 @@ function startTheater(target) {
         {key: target.key, name: target.title, logo: target.logo, series: target.series},
         position, duration,
     ));
+
+    // Si l'élément est disponible hors-ligne, on lit la copie locale (même en ligne)
+    let offlineSrc = null;
+    if (sourceId && !target.live && isDownloaded(sourceId, target.key)) {
+        try {
+            offlineSrc = await offlineUrl(offlineId(sourceId, target.key));
+        } catch (_) {
+        }
+    }
+    if (theaterTarget !== target) {
+        if (offlineSrc) URL.revokeObjectURL(offlineSrc);
+        return; // l'utilisateur a déjà changed de vidéo pendant la résolution
+    }
     player.play({
         ...target,
-        sourceId: state.source.id,
+        sourceId,
         live: false,
+        offline: !!offlineSrc,
+        src: offlineSrc || undefined,
         resumeAt: target.resumeAt ?? resumeAt(target.key) ?? 0,
     });
 }
@@ -234,6 +257,16 @@ async function boot() {
     try {
         session = await api.session();
     } catch (err) {
+        // Hors-ligne : si des vidéos sont téléchargées, on ouvre quand même l'app
+        await initOffline();
+        if (err.status === 0 && (await listDownloads()).length) {
+            state.user = state.user || {username: ''};
+            renderShell();
+            if (currentRoute() !== 'telechargements') location.hash = '#/telechargements';
+            renderView();
+            toast('Mode hors-ligne — tes téléchargements sont disponibles', {type: 'ok'});
+            return;
+        }
         render(app, html`<div class="auth"><div class="auth-card"><h1>SMV Player</h1>
             <p class="error-text">${err.message}</p><button class="btn btn-primary" data-reload>Réessayer</button></div></div>`);
         app.querySelector('[data-reload]').addEventListener('click', () => location.reload());
@@ -246,6 +279,7 @@ async function boot() {
     }
     state.user = session.user;
     state.version = session.version;
+    await initOffline(); // recense les téléchargements avant d'afficher les vues
     renderShell();
     render($('[data-view]'), html`<div class="empty-state"><div class="spinner"></div></div>`);
     try {

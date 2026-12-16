@@ -406,6 +406,10 @@ export class Player {
         const previous = this.playback?.id;
         this.teardownEngine();
         this.playback = null;
+        if (this.offlineObjectUrl) {
+            URL.revokeObjectURL(this.offlineObjectUrl);
+            this.offlineObjectUrl = null;
+        }
         const token = ++this.token;
         this.current = target;
         if (!isRetry) {
@@ -425,6 +429,17 @@ export class Player {
         this.setState('loading');
         this.setMessage('loading', isRetry ? 'Nouvelle tentative…' : 'Connexion au flux…');
         this.updateMediaSession();
+
+        // Lecture hors-ligne : fichier local, aucune requête réseau
+        if (target.offline && target.src) {
+            if (previous) api.stopPlay(previous);
+            this.offlineObjectUrl = target.src;
+            this.playback = {id: null, offline: true, streamUrl: target.src, kind: 'mp4'};
+            this.playSource = 'file';
+            this.el.querySelector('[data-quality]').hidden = true;
+            this.startEngine(target.src, 'native');
+            return;
+        }
 
         let pb;
         try {
@@ -455,7 +470,11 @@ export class Player {
         this.reportProgress({force: true});
         this.token++;
         this.teardownEngine();
-        if (this.playback) api.stopPlay(this.playback.id);
+        if (this.playback && this.playback.id) api.stopPlay(this.playback.id);
+        if (this.offlineObjectUrl) {
+            URL.revokeObjectURL(this.offlineObjectUrl);
+            this.offlineObjectUrl = null;
+        }
         this.playback = null;
         this.current = null;
         this.setState('idle');

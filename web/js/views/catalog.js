@@ -1,7 +1,8 @@
 import {api} from '../api.js';
-import {$, formatClock, html, imgUrl, initials, modal, normalize, render, renderIncremental} from '../dom.js';
+import {$, confirmDialog, formatClock, html, imgUrl, initials, modal, normalize, render, renderIncremental, toast} from '../dom.js';
 import {icon} from '../icons.js';
 import {isFavorite, progressOf, resumeAt, state, subscribe, toggleFavorite} from '../store.js';
+import {cancelDownload, downloadItem, downloadState, isDownloaded, offlineId, offlineSupported, onOffline, removeDownload} from '../offline.js';
 
 // Barre de progression (reprise) pour un film ou un épisode
 function progressBar(key) {
@@ -9,6 +10,56 @@ function progressBar(key) {
     if (!p || !p.duration) return '';
     const pct = Math.min(100, Math.max(2, (p.position / p.duration) * 100));
     return html`<span class="progress progress-mini"><span style="width:${pct.toFixed(1)}%"></span></span>`;
+}
+
+// ── Téléchargement hors-ligne ───────────────────────────────────────────────
+// Met à jour l'apparence d'un bouton de téléchargement selon l'état courant.
+function paintDownloadButton(btn, meta) {
+    const id = offlineId(meta.sourceId, meta.key);
+    const st = downloadState(id);
+    const compact = btn.classList.contains('dl-compact');
+    btn.dataset.state = st.status;
+    btn.classList.toggle('dl-done', st.status === 'done');
+    if (st.status === 'downloading') {
+        const pct = st.total ? Math.round(st.ratio * 100) : 0;
+        btn.innerHTML = compact ? `<span class="spinner spinner-sm"></span>` : `<span class="spinner spinner-sm"></span> ${pct}%`;
+        btn.title = `Téléchargement… ${pct}% (toucher pour annuler)`;
+    } else if (st.status === 'done') {
+        btn.innerHTML = compact ? icon('check') : `${icon('check')} Hors-ligne`;
+        btn.title = 'Disponible hors-ligne — toucher pour supprimer';
+    } else {
+        btn.innerHTML = compact ? icon('download') : `${icon('download')} Télécharger`;
+        btn.title = 'Télécharger pour regarder hors-ligne';
+    }
+}
+
+// Branche un bouton de téléchargement ; renvoie une fonction de nettoyage.
+function wireDownloadButton(btn, meta) {
+    const id = offlineId(meta.sourceId, meta.key);
+    paintDownloadButton(btn, meta);
+    btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const st = downloadState(id);
+        if (st.status === 'downloading') {
+            cancelDownload(id);
+            return;
+        }
+        if (st.status === 'done') {
+            if (await confirmDialog('Supprimer ce téléchargement de cet appareil ?', {confirmLabel: 'Supprimer', danger: true})) {
+                await removeDownload(id);
+            }
+            return;
+        }
+        try {
+            const rec = await downloadItem(meta);
+            if (rec) toast('Disponible hors-ligne ✓', {type: 'ok'});
+        } catch (err) {
+            toast(err.message || 'Échec du téléchargement', {type: 'error'});
+        }
+    });
+    return onOffline(() => {
+        if (btn.isConnected) paintDownloadButton(btn, meta);
+    });
 }
 
 // Épisodes déjà affichés : la fiche se rouvre instantanément (le serveur garde aussi un cache)
@@ -68,6 +119,8 @@ export function openDetail(entry, ctx) {
     const isSeries = entry.key.startsWith('series:');
     let episodes = null;
     let season = null;
+    let epDlOffs = [];
+    const episodeName = (e) => `${entry.name} · ${e.season ? `S${e.season}` : ''}E${e.episode}`;
 
     const m = modal({
         title: isSeries ? 'Série' : 'Film',
@@ -90,11 +143,23 @@ export function openDetail(entry, ctx) {
                                <button class="btn" data-play-start>${icon('rewind')} Depuis le début</button>`
                         : html`<button class="btn btn-primary" data-play>${icon('play')} Lire</button>`)}
                     <button class="btn" data-fav>${icon(isFavorite(entry.key) ? 'starFill' : 'star')} ${isFavorite(entry.key) ? 'Retirer des favoris' : 'Ajouter aux favoris'}</button>
+                    ${!isSeries && offlineSupported() ? html`<button class="btn dl-btn" data-dl-film></button>` : ''}
                 </div>
                 ${isSeries ? html`<div data-episodes><div class="row" style="margin-top:18px"><div class="spinner spinner-sm"></div> Chargement des épisodes…</div></div>` : ''}
             </div>
         </div>`,
-        onMount: (el) => {
+        onMount: (el, self) => {
+            const offs = [];
+            self.closed.then(() => {
+                offs.forEach((fn) => fn());
+                epDlOffs.forEach((fn) => fn());
+            });
+            const dlFilm = el.querySelector('[data-dl-film]');
+            if (dlFilm) {
+                offs.push(wireDownloadButton(dlFilm, {
+                    sourceId: state.source.id, key: entry.key, name: entry.name, logo: entry.logo,
+                }));
+            }
             const playFilm = (fromStart) => {
                 m.close();
                 ctx.openTheater({
@@ -148,15 +213,34 @@ export function openDetail(entry, ctx) {
         const seasons = [...new Set(episodes.map((e) => String(e.season ?? '')))];
         if (season === null || !seasons.includes(season)) season = seasons[0];
         const list = episodes.filter((e) => String(e.season ?? '') === season);
+        const canDownload = offlineSupported();
         render(box, html`
             ${seasons.length > 1 || seasons[0] ? html`<div class="seasons segmented">${seasons.map((s) => html`
                 <button data-season="${s}" class="${s === season ? 'active' : ''}">${s ? `Saison ${s}` : 'Épisodes'}</button>`)}</div>` : ''}
             <div class="episodes" style="margin-top:12px">${list.map((e) => html`
-                <button class="episode" data-episode="${e.key}">
-                    <span class="n">E${e.episode}</span>
-                    <span class="t">${e.title}${progressBar(e.key)}</span>
-                    ${icon('play')}
-                </button>`)}</div>`);
+                <div class="episode-row">
+                    <button class="episode" data-episode="${e.key}">
+                        <span class="n">E${e.episode}</span>
+                        <span class="t">${e.title}${progressBar(e.key)}</span>
+                        ${icon('play')}
+                    </button>
+                    ${canDownload ? html`<button class="icon-btn dl-btn dl-compact" data-dl-ep="${e.key}"></button>` : ''}
+                </div>`)}</div>`);
+
+        // (Re)branche les boutons de téléchargement des épisodes
+        epDlOffs.forEach((fn) => fn());
+        epDlOffs = [];
+        if (canDownload) {
+            for (const e of list) {
+                const btn = box.querySelector(`[data-dl-ep="${CSS.escape(e.key)}"]`);
+                if (btn) {
+                    epDlOffs.push(wireDownloadButton(btn, {
+                        sourceId: state.source.id, key: e.key, name: episodeName(e),
+                        logo: e.logo || entry.logo, series: entry.name,
+                    }));
+                }
+            }
+        }
     }
 
     if (isSeries) {
