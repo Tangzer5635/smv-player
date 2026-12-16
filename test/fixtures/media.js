@@ -32,6 +32,26 @@ function generateMedia(dir) {
         const out = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', ...source, ...args, target]);
         if (out.status !== 0) throw new Error(`ffmpeg (${name}) : ${out.stderr}`);
     }
+
+    // Film multipiste : 2 pistes audio (FR/EN) + 1 piste de sous-titres (FR).
+    // Sert à tester la sélection des pistes et la conversion en WebVTT.
+    const multi = path.join(dir, 'movie_multi.mkv');
+    if (!(fs.existsSync(multi) && fs.statSync(multi).size > 0)) {
+        const srt = path.join(dir, 'subs_fr.srt');
+        fs.writeFileSync(srt, '1\n00:00:00,500 --> 00:00:03,000\nBonjour le monde\n\n2\n00:00:04,000 --> 00:00:07,000\nSous-titre de test\n');
+        const out = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y',
+            '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25',
+            '-f', 'lavfi', '-i', 'sine=frequency=440',
+            '-f', 'lavfi', '-i', 'sine=frequency=880',
+            '-i', srt,
+            '-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '3:s',
+            '-metadata:s:a:0', 'language=fre', '-metadata:s:a:0', 'title=Français',
+            '-metadata:s:a:1', 'language=eng', '-metadata:s:a:1', 'title=English',
+            '-metadata:s:s:0', 'language=fre',
+            '-t', '10', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-c:s', 'srt',
+            multi]);
+        if (out.status !== 0) throw new Error(`ffmpeg (movie_multi.mkv) : ${out.stderr}`);
+    }
     return {dir, ffmpeg};
 }
 

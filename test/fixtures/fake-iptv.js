@@ -95,9 +95,10 @@ function startFakeIptv({mediaDir, port = 0, channels = 450} = {}) {
                     return json({total_items: 1, data: page > 1 ? [] : [{id: '900', name: 'UK Sport', cmd: 'ffmpeg http://localhost/ch/900', tv_genre_id: '2'}]});
                 }
                 if (type === 'vod') {
-                    return json({total_items: 2, data: page > 1 ? [] : [
+                    return json({total_items: 3, data: page > 1 ? [] : [
                         {id: '900', name: 'Film HEVC', cmd: '/media/file_900.mkv', screenshot_uri: `http://${host}/logo.png`, year: '2020', description: 'Un film'},
                         {id: '901', name: 'Film MP4', cmd: '/media/file_901.mp4'},
+                        {id: '902', name: 'Film Multipiste', cmd: '/media/file_902.mkv'},
                     ]});
                 }
                 // Portail « Ministra 5 » pour la série 800 : series_id ignoré (catalogue renvoyé),
@@ -146,6 +147,7 @@ function startFakeIptv({mediaDir, port = 0, channels = 450} = {}) {
                 if (/mpeg2/.test(cmd)) return json({cmd: `ffmpeg http://${host}/live/mpeg2`});
                 if (/blocked/.test(cmd)) return json({cmd: `ffmpeg http://${host}/blocked`});
                 if (/\/ch\//.test(cmd)) return json({cmd: `ffmpeg http://${host}/play/live.php?stream=1&extension=ts&play_token=abc`});
+                if (/902/.test(cmd)) return json({cmd: `http://${host}/movie/3.mkv`});
                 if (/901/.test(cmd)) return json({cmd: `http://${host}/movie/2.mp4`});
                 if (/series_700/.test(cmd)) return json({cmd: `http://${host}/movie/2.mp4?series=${q.get('series')}`});
                 return json({cmd: `http://${host}/movie/1.mkv`});
@@ -197,7 +199,7 @@ function startFakeIptv({mediaDir, port = 0, channels = 450} = {}) {
             return;
         }
 
-        const files = {'/movie/1.mkv': 'movie_hevc.mkv', '/movie/2.mp4': 'movie.mp4', '/movie/user/pass/2.mp4': 'movie.mp4'};
+        const files = {'/movie/1.mkv': 'movie_hevc.mkv', '/movie/2.mp4': 'movie.mp4', '/movie/user/pass/2.mp4': 'movie.mp4', '/movie/3.mkv': 'movie_multi.mkv'};
         const name = files[u.pathname];
         if (!name) {
             res.writeHead(404);

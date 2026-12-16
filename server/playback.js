@@ -318,12 +318,13 @@ class TsTableFilter extends Transform {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 class HlsJob {
-    constructor({session, ffmpegPath, dir, input, videoMode, isLive, quality}) {
+    constructor({session, ffmpegPath, dir, input, videoMode, isLive, quality, audioTrack = 0}) {
         this.session = session;
         this.ffmpegPath = ffmpegPath;
         this.dir = dir;
         this.input = input;
         this.isLive = isLive;
+        this.audioTrack = Number.isInteger(audioTrack) && audioTrack > 0 ? audioTrack : 0;
         this.profile = QUALITY_PROFILES[quality] || null;
         // Qualité réduite : réencodage obligatoire ; sinon copie (sauf codec incompatible)
         this.videoMode = this.profile || videoMode === 'h264' ? 'h264' : 'copy';
@@ -361,7 +362,7 @@ class HlsJob {
             '-rw_timeout', '20000000',
             '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '4',
             '-i', this.input,
-            '-map', '0:v:0?', '-map', '0:a:0?', '-sn', '-dn',
+            '-map', '0:v:0?', '-map', `0:a:${this.audioTrack}?`, '-sn', '-dn',
         ];
 
         const profile = this.profile;
@@ -635,7 +636,7 @@ class PlaybackManager {
      * meta : informations d'affichage (titre, source, appareil) pour la liste
      * des lectures en cours dans les réglages.
      */
-    create({url, fallbackUrls = [], headers, contentType, quality, meta = {}}) {
+    create({url, fallbackUrls = [], headers, contentType, quality, audioTrack = 0, meta = {}}) {
         if (!/^https?:\/\//i.test(String(url || ''))) {
             throw new Error('URL de flux invalide');
         }
@@ -643,6 +644,8 @@ class PlaybackManager {
             id: randomId(16),
             secret: crypto.randomBytes(16),
             url,
+            audioTrack: Number.isInteger(audioTrack) && audioTrack > 0 ? audioTrack : 0,
+            tracks: null, // énumérées à la demande (ffprobe)
             // Liens de secours essayés si le fournisseur refuse le précédent
             fallbackUrls: (Array.isArray(fallbackUrls) ? fallbackUrls : []).filter((u) => /^https?:\/\//i.test(String(u))),
             headers: headers && typeof headers === 'object' ? headers : {},
@@ -669,6 +672,9 @@ class PlaybackManager {
             transcodeRequired: session.quality !== 'source',
             streamUrl: `/s/${session.id}/stream`,
             hlsUrl: ffmpeg ? `/s/${session.id}/hls/index.m3u8` : null,
+            // Pistes audio/sous-titres énumérables uniquement pour la VOD (ffprobe).
+            tracksUrl: ffmpeg && session.contentType !== 'live' ? `/s/${session.id}/tracks` : null,
+            audioTrack: session.audioTrack || 0,
             ffmpeg,
         };
     }
@@ -1039,6 +1045,7 @@ class PlaybackManager {
             videoMode: this.getConfig().hlsVideoMode,
             isLive: session.contentType === 'live',
             quality: session.quality,
+            audioTrack: session.audioTrack || 0,
         });
         session.hls = job;
         job.start();
@@ -1141,7 +1148,7 @@ class PlaybackManager {
             '-rw_timeout', '20000000',
             '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '4',
             '-i', input,
-            '-map', '0:v:0?', '-map', '0:a:0?', '-sn', '-dn',
+            '-map', '0:v:0?', '-map', `0:a:${session.audioTrack || 0}?`, '-sn', '-dn',
         ];
         if (H264_ENCODER === 'libx264') {
             args.push('-c:v', 'libx264', '-preset', X264_PRESET, '-crf', '23',
@@ -1211,6 +1218,71 @@ class PlaybackManager {
         res.on('close', onClose);
     }
 
+    // Énumère (et met en cache) les pistes audio/sous-titres d'une session VOD.
+    async probeSessionTracks(session) {
+        if (session.tracks) return session.tracks;
+        if (session.contentType === 'live') return {audio: [], subs: []};
+        const probe = ffprobePathFor(this.getFfmpegPath());
+        try {
+            session.tracks = await probeTracks(probe, session.url, session.headers);
+        } catch (_) {
+            session.tracks = {audio: [], subs: []};
+        }
+        return session.tracks;
+    }
+
+    /**
+     * Convertit une piste de sous-titres « texte » en WebVTT, à la volée, pour
+     * l'afficher dans le lecteur via <track>. Les sous-titres image ne sont pas
+     * convertibles (il faudrait les incruster) → 415.
+     */
+    async serveSubtitle(session, req, res, n) {
+        const ffmpegPath = this.getFfmpegPath();
+        if (!ffmpegPath) { sendText(res, 503, 'ffmpeg indisponible'); return; }
+        const tracks = await this.probeSessionTracks(session);
+        const sub = tracks.subs[n];
+        if (!sub) { sendText(res, 404, 'Sous-titre introuvable'); return; }
+        if (!sub.text) { sendText(res, 415, 'Sous-titres image non convertibles'); return; }
+
+        const input = `${this.getInternalBase()}/s/${session.id}/stream?ffmpeg=1`;
+        const args = [
+            '-hide_banner', '-nostdin', '-loglevel', 'error',
+            '-rw_timeout', '20000000', '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '4',
+            '-i', input, '-map', `0:s:${n}`, '-f', 'webvtt', 'pipe:1',
+        ];
+        const proc = spawn(ffmpegPath, args, {stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true});
+        let stderr = '';
+        let headersSent = false;
+        let done = false;
+        const cleanup = () => { if (!done) { done = true; try { proc.kill('SIGKILL'); } catch (_) {} } };
+
+        proc.stderr.setEncoding('utf8');
+        proc.stderr.on('data', (c) => { stderr = (stderr + c).slice(-4000); });
+        proc.stdout.on('data', (chunk) => {
+            if (!headersSent) {
+                headersSent = true;
+                res.writeHead(200, {
+                    'Content-Type': 'text/vtt; charset=utf-8',
+                    'Access-Control-Allow-Origin': '*',
+                    'Cache-Control': 'no-cache',
+                });
+            }
+            if (!res.write(chunk)) proc.stdout.pause();
+        });
+        res.on('drain', () => proc.stdout.resume());
+        proc.stdout.on('end', () => {
+            if (!headersSent) sendText(res, 502, `Extraction impossible${stderr ? ` : ${stderr.trim().slice(-200)}` : ''}`);
+            else res.end();
+        });
+        proc.on('error', (err) => {
+            if (!headersSent) sendText(res, 502, `ffmpeg : ${err.message}`);
+            else { try { res.end(); } catch (_) {} }
+            cleanup();
+        });
+        req.on('close', cleanup);
+        res.on('close', cleanup);
+    }
+
     async handle(req, res, id, rest, query) {
         const session = this.sessions.get(id);
         if (!session) {
@@ -1256,6 +1328,19 @@ class PlaybackManager {
             return;
         }
 
+        if (rest === 'tracks') {
+            const tracks = await this.probeSessionTracks(session);
+            res.writeHead(200, {'Content-Type': 'application/json', 'Cache-Control': 'no-cache'});
+            res.end(JSON.stringify(tracks));
+            return;
+        }
+
+        const subMatch = /^sub\/(\d+)\.vtt$/.exec(rest);
+        if (subMatch) {
+            await this.serveSubtitle(session, req, res, Number(subMatch[1]));
+            return;
+        }
+
         sendText(res, 404, 'Not found');
     }
 }
@@ -1297,4 +1382,77 @@ async function probeStream(url, headers, {timeoutMs = 15000} = {}) {
     return {ok: true, status, kind: guessKind(finalUrl, 'live'), contentType: sniffContentType(chunk) || contentType};
 }
 
-module.exports = {PlaybackManager, guessKind, QUALITIES, probeStream};
+// Codecs de sous-titres « texte » (convertibles en WebVTT). Les autres
+// (image : PGS, VOBSUB, DVB) ne sont pas sélectionnables sans incrustation.
+const TEXT_SUBTITLE_CODECS = new Set(['subrip', 'srt', 'ass', 'ssa', 'mov_text', 'webvtt', 'text', 'stl']);
+
+function ffprobePathFor(ffmpegPath) {
+    if (!ffmpegPath) return 'ffprobe';
+    // ffprobe est livré à côté de ffmpeg : on dérive son chemin.
+    const probe = ffmpegPath.replace(/ffmpeg(\.exe)?$/i, (m) => m.replace(/ffmpeg/i, 'ffprobe'));
+    return probe !== ffmpegPath ? probe : 'ffprobe';
+}
+
+function trackLabel(lang, title, index, prefix) {
+    const parts = [];
+    if (title) parts.push(title);
+    if (lang && lang !== 'und' && !title) parts.push(lang.toUpperCase());
+    return parts.length ? parts.join(' · ') : `${prefix} ${index + 1}`;
+}
+
+/**
+ * Énumère les pistes audio et sous-titres d'un flux VOD via ffprobe.
+ * Renvoie {audio:[{n,lang,title,codec,label,default}], subs:[{…,text}]}.
+ * `n` est l'index relatif au type (pour -map 0:a:n / 0:s:n).
+ */
+async function probeTracks(ffprobePath, url, headers, {timeoutMs = 15000} = {}) {
+    const args = ['-v', 'error', '-print_format', 'json',
+        '-show_entries', 'stream=index,codec_type,codec_name,disposition:stream_tags=language,title'];
+    const clean = sanitizeHeaders(headers || {});
+    const headerLines = Object.entries(clean)
+        .filter(([k]) => !/^user-agent$/i.test(k))
+        .map(([k, v]) => `${k}: ${v}`).join('\r\n');
+    if (clean['User-Agent'] || clean['user-agent']) {
+        args.push('-user_agent', clean['User-Agent'] || clean['user-agent']);
+    }
+    if (headerLines) args.push('-headers', headerLines + '\r\n');
+    args.push('-i', url);
+
+    const out = await new Promise((resolve) => {
+        let stdout = '';
+        let settled = false;
+        const proc = spawn(ffprobePath, args, {stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true});
+        const timer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch (_) {} }, timeoutMs);
+        const done = (val) => { if (!settled) { settled = true; clearTimeout(timer); resolve(val); } };
+        proc.stdout.setEncoding('utf8');
+        proc.stdout.on('data', (c) => { stdout += c; });
+        proc.on('error', () => done(null));
+        proc.on('exit', () => done(stdout));
+    });
+
+    const tracks = {audio: [], subs: []};
+    if (!out) return tracks;
+    let streams;
+    try {
+        streams = JSON.parse(out).streams || [];
+    } catch (_) {
+        return tracks;
+    }
+    for (const s of streams) {
+        const lang = s.tags?.language || '';
+        const title = s.tags?.title || '';
+        const def = !!s.disposition?.default;
+        if (s.codec_type === 'audio') {
+            const n = tracks.audio.length;
+            tracks.audio.push({n, lang, title, codec: s.codec_name || '', label: trackLabel(lang, title, n, 'Piste'), default: def});
+        } else if (s.codec_type === 'subtitle') {
+            const n = tracks.subs.length;
+            tracks.subs.push({n, lang, title, codec: s.codec_name || '',
+                label: trackLabel(lang, title, n, 'Sous-titre'),
+                text: TEXT_SUBTITLE_CODECS.has(s.codec_name || ''), default: def});
+        }
+    }
+    return tracks;
+}
+
+module.exports = {PlaybackManager, guessKind, QUALITIES, probeStream, probeTracks};

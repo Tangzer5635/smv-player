@@ -52,6 +52,10 @@ export class Player {
                         <button class="icon-btn" data-act="mute" title="Son">${icon('volume')}</button>
                         <input class="player-volume" type="range" min="0" max="100" data-volume aria-label="Volume">
                         <span class="spacer"></span>
+                        <div class="player-menu-wrap">
+                            <button class="icon-btn" data-act="tracks" title="Pistes audio & sous-titres" hidden>${icon('cc')}</button>
+                            <div class="player-menu" data-tracks-menu hidden></div>
+                        </div>
                         <button class="icon-btn" data-act="airplay" title="AirPlay" hidden>${icon('airplay')}</button>
                         <button class="icon-btn" data-act="vlc" title="Ouvrir dans VLC">${icon('external')}</button>
                         <button class="icon-btn" data-act="pip" title="Image dans l'image">${icon('pip')}</button>
@@ -74,6 +78,11 @@ export class Player {
         this.playSource = 'direct';
         this.preferHls = false;
         this.lastError = '';
+        this.audioTrack = 0;      // piste audio choisie (index relatif)
+        this.subTrack = -1;       // sous-titre choisi (-1 = désactivés)
+        this.tracks = {audio: [], subs: []};
+        this.subTrackEls = [];    // éléments <track> créés (par index de sous-titre texte)
+        this.tracksToken = 0;
         this.token = 0;
         this.uiTimer = null;
         this.seeking = false;
@@ -143,7 +152,19 @@ export class Player {
 
     bindEvents() {
         const v = this.video;
+        // Menu des pistes (audio / sous-titres)
+        this.el.querySelector('[data-tracks-menu]').addEventListener('click', (e) => {
+            e.stopPropagation();
+            const item = e.target.closest('[data-audio],[data-sub]');
+            if (!item) return;
+            if (item.dataset.audio !== undefined) this.switchAudio(Number(item.dataset.audio));
+            else this.showSubtitle(Number(item.dataset.sub));
+            this.closeTracksMenu();
+        });
+
         this.el.addEventListener('click', (e) => {
+            // Un clic hors du menu des pistes le referme
+            if (!e.target.closest('[data-tracks-menu],[data-act="tracks"]')) this.closeTracksMenu();
             const btn = e.target.closest('[data-act]');
             if (btn) {
                 e.stopPropagation();
@@ -290,6 +311,9 @@ export class Player {
             case 'pip':
                 this.togglePip();
                 break;
+            case 'tracks':
+                this.toggleTracksMenu();
+                break;
             case 'airplay':
                 v.webkitShowPlaybackTargetPicker?.();
                 break;
@@ -414,12 +438,21 @@ export class Player {
         this.current = target;
         if (!isRetry) {
             this.retries = 0;
-            this.preferHls = false;
+            this.preferHls = !!target.forceHls;
             this.lastError = '';
             this.resumeAt = Number(target.resumeAt) || 0;
             this.resumeApplied = false;
             this.lastProgressAt = 0;
         }
+        // Nouvelle ouverture (pas une bascule de piste) : réinitialise les pistes
+        if (!target.keepTracks && !isRetry) {
+            this.audioTrack = Number(target.audioTrack) || 0;
+            this.subTrack = -1;
+            this.tracks = {audio: [], subs: []};
+        }
+        this.clearSubtitleTracks();
+        this.el.querySelector('[data-act="tracks"]').hidden = true;
+        this.closeTracksMenu();
 
         this.el.classList.toggle('is-live', !!target.live);
         this.el.querySelector('[data-title]').textContent = target.title || '';
@@ -443,7 +476,7 @@ export class Player {
 
         let pb;
         try {
-            pb = await api.play(target.sourceId, {key: target.key, quality: prefs.quality, previous});
+            pb = await api.play(target.sourceId, {key: target.key, quality: prefs.quality, audioTrack: this.audioTrack, previous});
         } catch (err) {
             if (token !== this.token) return;
             this.fail(err.message);
@@ -457,6 +490,7 @@ export class Player {
         const plan = this.choosePlan(pb);
         this.playSource = plan.source;
         this.startEngine(plan.url, plan.engine);
+        this.loadTracks();
     }
 
     retry() {
@@ -477,6 +511,13 @@ export class Player {
         }
         this.playback = null;
         this.current = null;
+        this.tracksToken++;
+        this.tracks = {audio: [], subs: []};
+        this.subTrack = -1;
+        this.audioTrack = 0;
+        this.clearSubtitleTracks();
+        this.el.querySelector('[data-act="tracks"]').hidden = true;
+        this.closeTracksMenu();
         this.setState('idle');
         this.setMessage('idle');
         this.el.classList.remove('show-ui');
@@ -638,6 +679,105 @@ export class Player {
         this.setState('error');
         this.setMessage('error', message);
         this.handlers.error?.(message);
+    }
+
+    // ── Pistes audio & sous-titres ───────────────────────────────────────────
+    toggleTracksMenu() {
+        const menu = this.el.querySelector('[data-tracks-menu]');
+        if (menu.hidden) {
+            this.renderTracksMenu();
+            menu.hidden = false;
+        } else {
+            menu.hidden = true;
+        }
+    }
+
+    closeTracksMenu() {
+        const menu = this.el.querySelector('[data-tracks-menu]');
+        if (menu) menu.hidden = true;
+    }
+
+    renderTracksMenu() {
+        const menu = this.el.querySelector('[data-tracks-menu]');
+        const parts = [];
+        const audio = this.tracks.audio || [];
+        if (audio.length > 1) {
+            parts.push('<div class="pm-head">Audio</div>');
+            parts.push(audio.map((a) => `<button class="pm-item${a.n === this.audioTrack ? ' on' : ''}" data-audio="${a.n}">${icon('check')}<span>${esc(a.label)}</span></button>`).join(''));
+        }
+        const subs = (this.tracks.subs || []).filter((s) => s.text);
+        if (subs.length) {
+            parts.push('<div class="pm-head">Sous-titres</div>');
+            parts.push(`<button class="pm-item${this.subTrack < 0 ? ' on' : ''}" data-sub="-1">${icon('check')}<span>Désactivés</span></button>`);
+            parts.push(subs.map((s) => `<button class="pm-item${s.n === this.subTrack ? ' on' : ''}" data-sub="${s.n}">${icon('check')}<span>${esc(s.label)}</span></button>`).join(''));
+        }
+        menu.innerHTML = parts.join('') || '<div class="pm-head">Aucune piste</div>';
+    }
+
+    clearSubtitleTracks() {
+        for (const el of this.el.querySelectorAll('video > track')) el.remove();
+        this.subTrackEls = [];
+    }
+
+    // Crée un <track> par sous-titre texte ; ré-applique celui qui était choisi.
+    setupSubtitleTracks() {
+        this.clearSubtitleTracks();
+        for (const s of this.tracks.subs) {
+            if (!s.text) continue;
+            const t = document.createElement('track');
+            t.kind = 'subtitles';
+            t.label = s.label;
+            if (s.lang && s.lang !== 'und') t.srclang = s.lang.slice(0, 3);
+            this.video.appendChild(t);
+            this.subTrackEls[s.n] = t;
+        }
+        if (this.subTrack >= 0 && this.subTrackEls[this.subTrack]) this.showSubtitle(this.subTrack, {silent: true});
+    }
+
+    showSubtitle(n, {silent = false} = {}) {
+        for (const t of this.subTrackEls) if (t) t.track.mode = 'disabled';
+        this.subTrack = (n >= 0 && this.subTrackEls[n]) ? n : -1;
+        if (this.subTrack < 0) {
+            if (!silent) toast('Sous-titres désactivés');
+            this.renderTracksMenu();
+            return;
+        }
+        const el = this.subTrackEls[this.subTrack];
+        if (!el.src && this.playback?.id) el.src = `/s/${this.playback.id}/sub/${this.subTrack}.vtt`;
+        el.track.mode = 'showing';
+        if (!silent) toast(`Sous-titres : ${this.tracks.subs[this.subTrack]?.label || ''}`);
+        this.renderTracksMenu();
+    }
+
+    // Changement de piste audio : nécessite le transcodage serveur → on recharge
+    // le flux en conservant la position et le sous-titre choisi.
+    switchAudio(n) {
+        if (!this.current || n === this.audioTrack) return;
+        const pos = Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
+        this.audioTrack = n;
+        toast(`Piste audio : ${this.tracks.audio[n]?.label || n + 1}`);
+        this.play({...this.current, resumeAt: pos, audioTrack: n, keepTracks: true, forceHls: true});
+    }
+
+    // Récupère les pistes d'une VOD après le démarrage et affiche le bouton.
+    async loadTracks() {
+        const btn = this.el.querySelector('[data-act="tracks"]');
+        const pb = this.playback;
+        const token = ++this.tracksToken;
+        if (!pb || pb.offline || !pb.tracksUrl) return;
+        let tracks;
+        try {
+            const res = await fetch(pb.tracksUrl, {credentials: 'same-origin'});
+            if (!res.ok) return;
+            tracks = await res.json();
+        } catch (_) {
+            return;
+        }
+        if (token !== this.tracksToken || this.playback !== pb) return;
+        this.tracks = {audio: tracks.audio || [], subs: tracks.subs || []};
+        this.setupSubtitleTracks();
+        const textSubs = this.tracks.subs.filter((s) => s.text);
+        btn.hidden = !(this.tracks.audio.length > 1 || textSubs.length);
     }
 
     updateMediaSession() {

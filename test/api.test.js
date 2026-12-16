@@ -64,7 +64,7 @@ test('SMV Player : parcours complet de l\'API', {skip: !media && 'ffmpeg absent'
         sourceId = created.data.source.id;
         const job = await waitForJob(api, created.data.jobId);
         assert.equal(job.status, 'done', job.error);
-        assert.deepEqual(job.result.counts, {live: 450, vod: 2, series: 2}, 'catégories FR uniquement');
+        assert.deepEqual(job.result.counts, {live: 450, vod: 3, series: 2}, 'catégories FR uniquement');
 
         const lib = await api.get(`/api/sources/${sourceId}/library`);
         assert.equal(lib.data.live.length, 450);
@@ -220,6 +220,48 @@ test('SMV Player : parcours complet de l\'API', {skip: !media && 'ffmpeg absent'
         assert.ok(first && first.length >= 8, 'des octets MP4 arrivent');
         const sig = Buffer.from(first.subarray(4, 8)).toString('latin1');
         assert.equal(sig, 'ftyp', `boîte MP4 attendue, reçu « ${sig} »`);
+    });
+
+    await t.test('pistes : audio multiples, sous-titres en WebVTT, bascule audio', async () => {
+        // Film multipiste (2 audio FR/EN + 1 sous-titre FR)
+        const play = await api.post(`/api/sources/${sourceId}/play`, {key: 'vod:902'});
+        assert.equal(play.status, 200, JSON.stringify(play.data));
+        assert.ok(play.data.tracksUrl, 'URL des pistes fournie pour la VOD');
+        assert.equal(play.data.audioTrack, 0);
+
+        const tr = await fetch(smv.url + play.data.tracksUrl, {headers: {cookie: api.cookie}});
+        const tracks = await tr.json();
+        assert.equal(tracks.audio.length, 2, 'deux pistes audio');
+        assert.equal(tracks.audio[0].lang, 'fre');
+        assert.equal(tracks.audio[1].lang, 'eng');
+        assert.equal(tracks.subs.length, 1, 'une piste de sous-titres');
+        assert.equal(tracks.subs[0].text, true, 'sous-titre texte convertible');
+
+        // Conversion du sous-titre en WebVTT
+        const vtt = await fetch(smv.url + `/s/${play.data.id}/sub/0.vtt`, {headers: {cookie: api.cookie}});
+        assert.equal(vtt.status, 200);
+        assert.match(vtt.headers.get('content-type'), /text\/vtt/);
+        const body = await vtt.text();
+        assert.ok(body.startsWith('WEBVTT'), 'en-tête WebVTT');
+        assert.match(body, /Bonjour le monde/, 'contenu du sous-titre présent');
+
+        // Bascule sur la piste audio anglaise : le flux transcodé redémarre
+        const play2 = await api.post(`/api/sources/${sourceId}/play`, {key: 'vod:902', audioTrack: 1, previous: play.data.id});
+        assert.equal(play2.data.audioTrack, 1);
+        const hls = await fetch(smv.url + play2.data.hlsUrl, {headers: {cookie: api.cookie}});
+        assert.equal(hls.status, 200, 'HLS démarre avec la piste audio choisie');
+        await api.del(`/api/play/${play2.data.id}`);
+    });
+
+    await t.test('pistes : direct sans énumération, sous-titre introuvable → 404', async () => {
+        const live = await api.post(`/api/sources/${sourceId}/play`, {key: 'live:100'});
+        assert.equal(live.data.tracksUrl, null, 'pas de pistes pour le direct');
+        // Un index de sous-titre inexistant sur une VOD → 404
+        const vod = await api.post(`/api/sources/${sourceId}/play`, {key: 'vod:901'});
+        const miss = await fetch(smv.url + `/s/${vod.data.id}/sub/5.vtt`, {headers: {cookie: api.cookie}});
+        assert.equal(miss.status, 404);
+        await api.del(`/api/play/${vod.data.id}`);
+        await api.del(`/api/play/${live.data.id}`);
     });
 
     await t.test('VOD MP4 : requêtes partielles (avance rapide)', async () => {

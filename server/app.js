@@ -346,7 +346,7 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
     }), {source: true});
 
     route('POST', '/api/sources/:id/play', async (c) => {
-        const {key, quality, previous} = await c.body();
+        const {key, quality, previous, audioTrack} = await c.body();
         // Libère tout de suite la lecture précédente de cet appareil (limite de connexions IPTV)
         if (previous) playback.stop(String(previous));
         let resolved;
@@ -363,6 +363,7 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
             headers,
             contentType: item.contentType === 'live' ? 'live' : 'vod',
             quality,
+            audioTrack: Number(audioTrack) || 0,
             meta: {
                 title: item.name,
                 source: c.source.name,
