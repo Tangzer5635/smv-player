@@ -714,29 +714,27 @@ class SourceStore {
     }
 
     // Programme « en ce moment » pour plusieurs chaînes à la fois (lignes de la
-    // liste). Traitement par petits lots pour ménager le portail.
+    // liste). Les requêtes sont sérialisées (une seule connexion au portail à la
+    // fois) : les portails Stalker limitent souvent le nombre de connexions
+    // simultanées par MAC, et en ouvrir plusieurs en parallèle casse le flux
+    // direct en cours (« mise en mémoire tampon »). Le cache de this.epg (3 min)
+    // rend ces appels peu fréquents.
     async epgNow(source, keys) {
         const out = {};
         if (source.type !== 'stalker') return out;
         const unique = [...new Set(keys)].slice(0, 60);
-        const CONCURRENCY = 4;
-        let i = 0;
-        const worker = async () => {
-            while (i < unique.length) {
-                const key = unique[i++];
-                try {
-                    const programmes = await this.epg(source, key);
-                    const now = Date.now();
-                    const current = programmes.find((p) => p.start <= now && p.stop > now);
-                    out[key] = current
-                        ? {title: current.title, start: current.start, stop: current.stop}
-                        : null;
-                } catch (_) {
-                    out[key] = null;
-                }
+        for (const key of unique) {
+            try {
+                const programmes = await this.epg(source, key);
+                const now = Date.now();
+                const current = programmes.find((p) => p.start <= now && p.stop > now);
+                out[key] = current
+                    ? {title: current.title, start: current.start, stop: current.stop}
+                    : null;
+            } catch (_) {
+                out[key] = null;
             }
-        };
-        await Promise.all(Array.from({length: Math.min(CONCURRENCY, unique.length)}, worker));
+        }
         return out;
     }
 }
