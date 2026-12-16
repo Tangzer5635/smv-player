@@ -166,6 +166,13 @@ export function renderLive(root, ctx) {
 
     async function refreshVisibleEpg() {
         if (state.source?.type !== 'stalker') return;
+        // Pendant qu'une chaîne en direct est active, le portail garde une
+        // connexion ouverte pour le flux. La plupart des portails limitent le
+        // nombre de connexions simultanées par MAC : lancer des requêtes EPG
+        // en parallèle fait tomber le flux (« mise en mémoire tampon »). On ne
+        // sollicite donc « en ce moment » que lorsque rien n'est diffusé ; les
+        // lignes déjà en cache restent affichées.
+        if (player.current?.live) return;
         const all = [...rows.querySelectorAll('.channel[data-key]')];
         const need = [];
         for (const el of all) {
