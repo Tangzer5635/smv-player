@@ -101,6 +101,36 @@ test('SMV Player : parcours complet de l\'API', {skip: !media && 'ffmpeg absent'
         assert.equal(lib.data.history[0].key, 'live:100');
     });
 
+    await t.test('direct : flux continu, reconnexion quand le fournisseur coupe', async () => {
+        iptv.state.dropLiveAfterBurst = true;
+        try {
+            const res = await api.post(`/api/sources/${sourceId}/play`, {key: 'live:106'});
+            assert.equal(res.status, 200, JSON.stringify(res.data));
+            const ctrl = new AbortController();
+            const stream = await fetch(smv.url + res.data.streamUrl, {signal: ctrl.signal});
+            assert.equal(stream.status, 200);
+            const reader = stream.body.getReader();
+            const readWithTimeout = (ms) => Promise.race([
+                reader.read(),
+                new Promise((r) => setTimeout(() => r({done: true, timedOut: true}), ms)),
+            ]);
+            let total = 0;
+            const deadline = Date.now() + 1500;
+            while (Date.now() < deadline) {
+                const {done, value} = await readWithTimeout(900);
+                if (done) break;
+                total += value.length;
+            }
+            ctrl.abort();
+            // Le fournisseur a coupé après chaque rafale → le serveur a rouvert le flux
+            const drops = iptv.log.filter((l) => l.path.startsWith('DROP ')).length;
+            assert.ok(total > 0, 'le direct diffuse des octets');
+            assert.ok(drops >= 2, `reconnexion amont automatique (${drops} coupures encaissées)`);
+        } finally {
+            iptv.state.dropLiveAfterBurst = false;
+        }
+    });
+
     await t.test('portail renvoyant un lien sans identifiant (stream= vide)', async () => {
         const readTs = async (streamUrl) => {
             const ctrl = new AbortController();

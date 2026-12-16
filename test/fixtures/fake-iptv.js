@@ -14,6 +14,8 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 
 function startFakeIptv({mediaDir, port = 0, channels = 450} = {}) {
     const log = [];
+    // Interrupteurs de comportement pour les tests (ex. couper le direct)
+    const state = {dropLiveAfterBurst: false};
     // Jetons numérotés : revokeTokens() invalide ceux déjà émis (jeton expiré)
     let tokenSeq = 0;
     let minToken = 0;
@@ -177,6 +179,13 @@ function startFakeIptv({mediaDir, port = 0, channels = 450} = {}) {
                 off += n;
             };
             send(chunk * 30);
+            // Simule un fournisseur qui coupe la connexion après la rafale initiale
+            // (comportement courant des liens live Stalker).
+            if (state.dropLiveAfterBurst) {
+                log.push({path: 'DROP ' + u.pathname, query: u.search});
+                res.end();
+                return;
+            }
             const timer = setInterval(() => {
                 if (res.destroyed) return clearInterval(timer);
                 send(chunk);
@@ -216,7 +225,7 @@ function startFakeIptv({mediaDir, port = 0, channels = 450} = {}) {
             const revokeTokens = () => {
                 minToken = tokenSeq + 1;
             };
-            resolve({url, log, server, revokeTokens, close: () => new Promise((r) => server.close(() => r()))});
+            resolve({url, log, server, revokeTokens, state, close: () => new Promise((r) => server.close(() => r()))});
         });
     });
 }

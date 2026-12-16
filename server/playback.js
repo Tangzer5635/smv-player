@@ -39,6 +39,11 @@ const X264_PRESET = process.env.SMV_X264_PRESET || (/^arm/.test(process.arch) ? 
 const HLS_READY_TIMEOUT_MS = 45 * 1000;
 const MAX_PLAYLIST_BYTES = 8 * 1024 * 1024;
 const TS_PACKET = 188;
+// Direct : le fournisseur coupe souvent la connexion amont au bout de quelques
+// dizaines de secondes. On rouvre le flux en boucle pour que l'entrée de ffmpeg
+// (et donc la playlist HLS) ne s'arrête jamais → la chaîne ne se coupe plus.
+const LIVE_REFETCH_DELAY_MS = 250;
+const MAX_LIVE_REFETCH_FAILS = 20;
 
 const EXT_CONTENT_TYPES = {
     ts: 'video/mp2t',
@@ -326,6 +331,9 @@ class HlsJob {
         this.segmentType = 'mpegts';
         this.hevcTag = false;
         this.restarts = 0;
+        this.continueFrom = 0;   // numéro du prochain segment après un redémarrage live
+        this.liveRestarts = [];  // horodatage des redémarrages (anti-boucle)
+        this.restarting = false;
         this.proc = null;
         this.stderr = '';
         this.inputInfo = null;
@@ -381,10 +389,17 @@ class HlsJob {
 
         args.push('-f', 'hls', '-hls_time', this.isLive ? '2' : '4');
         if (this.isLive) {
+            // Après un redémarrage : on reprend la numérotation et on ajoute une
+            // discontinuité pour que le lecteur enchaîne sans couper la chaîne.
+            const liveFlags = ['delete_segments', 'temp_file', 'independent_segments'];
+            if (this.continueFrom > 0) {
+                liveFlags.push('append_list', 'discont_start');
+                args.push('-start_number', String(this.continueFrom));
+            }
             args.push(
                 '-hls_list_size', '10',
                 '-hls_delete_threshold', '4',
-                '-hls_flags', 'delete_segments+temp_file+independent_segments',
+                '-hls_flags', liveFlags.join('+'),
             );
         } else {
             args.push('-hls_playlist_type', 'event', '-hls_flags', 'temp_file+independent_segments');
@@ -399,8 +414,12 @@ class HlsJob {
 
     start() {
         if (this.killed) return;
-        fs.rmSync(this.dir, {recursive: true, force: true});
-        fs.mkdirSync(this.dir, {recursive: true});
+        // Redémarrage live « sans couture » : on garde les segments déjà produits
+        // (le lecteur continue de les lire pendant que ffmpeg repart).
+        if (!(this.continueFrom > 0)) {
+            fs.rmSync(this.dir, {recursive: true, force: true});
+            fs.mkdirSync(this.dir, {recursive: true});
+        }
         this.exited = false;
         this.exitCode = null;
         this.stderr = '';
@@ -426,7 +445,56 @@ class HlsJob {
             if (code && !this.killed) {
                 console.warn(`⚠️ ffmpeg terminé (code ${code}): ${this.lastError()}`);
             }
+            // Direct : ffmpeg s'est arrêté tout seul → on le relance pour que la
+            // chaîne reparte, sauf si on l'a tué volontairement.
+            if (this.isLive && !this.killed) this.scheduleLiveRestart();
         });
+    }
+
+    // Prochain numéro de segment (pour reprendre la numérotation après une relance)
+    nextSegmentNumber() {
+        try {
+            let max = -1;
+            for (const name of fs.readdirSync(this.dir)) {
+                const m = /^seg_(\d+)\./.exec(name);
+                if (m) max = Math.max(max, Number(m[1]));
+            }
+            return max + 1;
+        } catch (_) {
+            return 0;
+        }
+    }
+
+    // Relance « sans couture » du direct, avec garde anti-boucle
+    scheduleLiveRestart() {
+        if (this.killed || this.restarting) return;
+        const now = Date.now();
+        this.liveRestarts = this.liveRestarts.filter((t) => now - t < 60000);
+        if (this.liveRestarts.length >= 10) {
+            console.error('❌ Direct : trop de redémarrages ffmpeg, abandon');
+            return; // waitReady/serveHls remonteront l'erreur
+        }
+        this.liveRestarts.push(now);
+        this.restarting = true;
+        const next = this.nextSegmentNumber();
+        this.continueFrom = next > 0 ? next : 0;
+        // Retire un éventuel #EXT-X-ENDLIST pour que le lecteur continue de recharger
+        if (this.continueFrom > 0) {
+            try {
+                const pl = fs.readFileSync(this.playlistPath, 'utf-8');
+                if (pl.includes('#EXT-X-ENDLIST')) {
+                    fs.writeFileSync(this.playlistPath, pl.replace(/#EXT-X-ENDLIST\s*/g, ''));
+                }
+            } catch (_) {
+            }
+        }
+        setTimeout(() => {
+            this.restarting = false;
+            if (!this.killed) {
+                console.log(`🔁 Direct relancé (segment ${this.continueFrom})`);
+                this.start();
+            }
+        }, 500).unref?.();
     }
 
     // Analyse "Input #0 … Stream #0:0: Video: hevc" pour adapter le conteneur ou transcoder
@@ -712,6 +780,12 @@ class PlaybackManager {
             sendText(res, session.refused.status, session.refused.message);
             return;
         }
+        // Direct : flux amont continu (reconnexion automatique) — pour ffmpeg
+        // comme pour la lecture TS directe (mpegts.js), afin que la chaîne ne se
+        // coupe pas quand le fournisseur ferme la connexion.
+        if (session.contentType === 'live' && targetUrl === session.url && !req.headers.range) {
+            return this.proxyLiveFeed(session, req, res, {filterTables: forFfmpeg});
+        }
         let upstream;
         try {
             upstream = await fetchUpstream(targetUrl, this.buildUpstreamHeaders(session, req, forFfmpeg));
@@ -814,6 +888,134 @@ class PlaybackManager {
             });
             pipeline(remoteRes, res, () => {});
         }
+    }
+
+    /**
+     * Flux direct continu pour ffmpeg : tant que ffmpeg lit (res ouvert), on
+     * garde un flux TS amont ouvert, et on en rouvre un dès qu'il se termine ou
+     * échoue. L'entrée de ffmpeg ne voit donc jamais de fin de fichier : la
+     * playlist HLS reste « live » (sans #EXT-X-ENDLIST) et la chaîne ne se coupe
+     * plus, même quand le fournisseur ferme la connexion toutes les 30 s.
+     */
+    async proxyLiveFeed(session, req, res, {filterTables = true} = {}) {
+        let stop = false;
+        let headersSent = false;
+        let fails = 0;
+        let activeRemote = null;
+        let activeFinish = null;
+        const end = () => {
+            stop = true;
+            try {
+                activeRemote?.destroy();
+            } catch (_) {
+            }
+            activeFinish?.();
+        };
+        req.on('close', end);
+        res.on('close', end);
+
+        while (!stop && !res.destroyed) {
+            if (session.refused) {
+                if (!headersSent) sendText(res, session.refused.status, session.refused.message);
+                break;
+            }
+            let upstream;
+            try {
+                upstream = await fetchUpstream(session.url, this.buildUpstreamHeaders(session, req, true));
+            } catch (err) {
+                if (!headersSent) {
+                    sendText(res, 502, `Proxy error: ${describeNetworkError(err, err.proxy)}`);
+                    break;
+                }
+                if (++fails > MAX_LIVE_REFETCH_FAILS) break;
+                await sleep(LIVE_REFETCH_DELAY_MS);
+                continue;
+            }
+
+            const {remoteRes, finalUrl, proxy} = upstream;
+            if (stop || res.destroyed) {
+                remoteRes.destroy();
+                break;
+            }
+            const status = remoteRes.statusCode || 200;
+            const contentType = remoteRes.headers['content-type'] || '';
+
+            // Refus du fournisseur (4xx / page HTML) : géré avant diffusion
+            if (status >= 400 || /text\/html/i.test(contentType)) {
+                if (status >= 400 && session.fallbackUrls.length) {
+                    remoteRes.destroy();
+                    console.warn(`⚠️ Direct refusé : HTTP ${status} — essai du lien de secours`);
+                    session.url = session.fallbackUrls.shift();
+                    continue;
+                }
+                const detail = summarizeBody(await readBodyPrefix(remoteRes, 256 * 1024));
+                const refusal = {status: status >= 400 ? status : 502, message: `Flux refusé (HTTP ${status})${detail ? ` : ${detail}` : ''}`};
+                if (status >= 400 && status < 500) session.refused = refusal;
+                if (!headersSent) sendText(res, refusal.status, refusal.message);
+                else break;
+                break;
+            }
+
+            if (!headersSent) {
+                headersSent = true;
+                if (!session.loggedStart) {
+                    session.loggedStart = true;
+                    const via = proxy ? `via le proxy ${maskProxy(proxy)}` : 'connexion directe';
+                    console.log(`▶ Direct : HTTP ${status} ${contentType || '(sans type)'} — ${via} — flux continu`);
+                }
+                res.writeHead(200, {
+                    'Content-Type': 'video/mp2t',
+                    'Access-Control-Allow-Origin': '*',
+                    'Cache-Control': 'no-cache',
+                });
+            }
+            fails = 0;
+
+            // Diffuse cette connexion jusqu'à sa fin, puis on en rouvre une autre.
+            await new Promise((resolve) => {
+                // ffmpeg : on filtre les tables DVB (SDT/EIT) ; lecture directe
+                // (mpegts.js) : octets amont intacts.
+                const filter = filterTables ? new TsTableFilter() : null;
+                let settled = false;
+                const finish = () => {
+                    if (settled) return;
+                    settled = true;
+                    activeRemote = null;
+                    activeFinish = null;
+                    remoteRes.removeAllListeners('data');
+                    try {
+                        if (filter) {
+                            filter.unpipe(res);
+                            filter.destroy();
+                        } else {
+                            remoteRes.unpipe(res);
+                        }
+                    } catch (_) {
+                    }
+                    resolve();
+                };
+                activeRemote = remoteRes;
+                activeFinish = finish;
+                remoteRes.on('data', (chunk) => {
+                    session.bytes += chunk.length;
+                });
+                remoteRes.once('end', finish);
+                remoteRes.once('error', finish);
+                filter?.once('error', finish);
+                if (filter) {
+                    filter.pipe(res, {end: false});
+                    remoteRes.pipe(filter, {end: false});
+                } else {
+                    remoteRes.pipe(res, {end: false});
+                }
+            });
+
+            if (!stop && !res.destroyed) await sleep(LIVE_REFETCH_DELAY_MS);
+        }
+
+        req.removeListener('close', end);
+        res.removeListener('close', end);
+        if (!res.destroyed && !res.writableEnded) res.end();
     }
 
     async ensureHlsJob(session) {
