@@ -556,14 +556,19 @@ textarea.input { min-height: 90px; resize: vertical; }
 
 /* iPhone en paysage : nav latérale compacte, contenu dense, lecteur à gauche */
 @media (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
-    .shell { grid-template-columns: var(--nav-w) minmax(0, 1fr); grid-template-rows: none; --nav-w: 66px; }
+    /* La colonne de nav intègre la marge de sécurité gauche (Dynamic Island en
+       paysage) : le rail garde ses 66 px utiles à droite de l'encoche. */
+    .shell { grid-template-columns: calc(var(--nav-w) + var(--safe-left)) minmax(0, 1fr); grid-template-rows: none; --nav-w: 66px; }
     .nav {
         grid-row: auto; flex-direction: column; justify-content: flex-start; gap: 2px;
         border-top: 0; border-right: 1px solid var(--line);
-        padding: 6px 4px 6px calc(4px + var(--safe-left)); overflow-y: auto;
+        padding: 6px 4px 6px var(--safe-left); overflow-y: auto;
     }
     .nav-link { flex: 0 0 auto; width: 58px; padding: 7px 2px; font-size: 9px; }
     .nav-link svg { width: 20px; height: 20px; }
+    /* Libellés trop longs (ex. « Téléchargements ») : points de suspension plutôt
+       qu'un mot tronqué net. */
+    .nav-link span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     /* Barre du haut conservée (cloche + source) mais fine */
     .topbar {
@@ -597,7 +602,8 @@ textarea.input { min-height: 90px; resize: vertical; }
     .live-stage { order: 0; position: static; overflow: auto; }
     .live-stage .player { max-height: none; height: 100%; aspect-ratio: auto; }
     .live-stage .stage-info { display: none; }
-    .live-list { order: 1; overflow: auto; border-left: 1px solid var(--line); }
+    .live-list { order: 1; overflow: auto; border-left: 1px solid var(--line); padding-right: var(--safe-right); padding-bottom: var(--safe-bottom); }
+    .live-list-head { padding-right: calc(10px + var(--safe-right)); }
     .live.idle .live-stage { display: flex; }
 }
 
