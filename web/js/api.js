@@ -106,6 +106,7 @@ export const api = {
     saveProgress: (id, body, {keepalive = false} = {}) => request('PUT', `/api/sources/${enc(id)}/progress`, body, {keepalive}),
     episodes: (id, seriesKey) => request('GET', `/api/sources/${enc(id)}/episodes?series=${enc(seriesKey)}`),
     epg: (id, key) => request('GET', `/api/sources/${enc(id)}/epg?key=${enc(key)}`),
+    epgNow: (id, keys) => request('GET', `/api/sources/${enc(id)}/epg-now?keys=${enc(keys.join(','))}`),
     play: (id, body) => request('POST', `/api/sources/${enc(id)}/play`, body),
     downloadInfo: (id, key) => request('POST', `/api/sources/${enc(id)}/download`, {key}),
     stopPlay: (id) => request('DELETE', `/api/play/${enc(id)}`).catch(() => null),

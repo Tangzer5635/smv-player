@@ -345,6 +345,11 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
         programmes: await sources.epg(c.source, String(c.url.searchParams.get('key') || '')),
     }), {source: true});
 
+    // Programme « en ce moment » pour plusieurs chaînes (lignes de la liste)
+    route('GET', '/api/sources/:id/epg-now', async (c) => ({
+        now: await sources.epgNow(c.source, String(c.url.searchParams.get('keys') || '').split(',').filter(Boolean)),
+    }), {source: true});
+
     route('POST', '/api/sources/:id/play', async (c) => {
         const {key, quality, previous, audioTrack} = await c.body();
         // Libère tout de suite la lecture précédente de cet appareil (limite de connexions IPTV)

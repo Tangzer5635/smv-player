@@ -685,6 +685,9 @@ class SourceStore {
     }
 
     // ── Guide des programmes (Stalker) ──────────────────────────────────────
+    // Renvoie les programmes « en cours + à venir » d'une chaîne (now/next et
+    // mini-grille du jour). On demande une tranche assez large pour couvrir à la
+    // fois la ligne « en ce moment » et le guide détaillé.
     async epg(source, key) {
         const item = source.items.find((i) => i.key === key && i.contentType === 'live');
         if (!item || source.type !== 'stalker') return [];
@@ -700,6 +703,7 @@ class SourceStore {
                 stalkerHeadersJson: session.stalkerHeaders,
                 userAgent: this.settings.get().userAgent,
                 channelId: item.id,
+                size: 12,
             });
         } catch (err) {
             console.warn(`EPG indisponible (${item.name}):`, err.message);
@@ -707,6 +711,33 @@ class SourceStore {
         this.epgCache.set(cacheKey, {programmes, at: Date.now()});
         if (this.epgCache.size > 500) this.epgCache.delete(this.epgCache.keys().next().value);
         return programmes;
+    }
+
+    // Programme « en ce moment » pour plusieurs chaînes à la fois (lignes de la
+    // liste). Traitement par petits lots pour ménager le portail.
+    async epgNow(source, keys) {
+        const out = {};
+        if (source.type !== 'stalker') return out;
+        const unique = [...new Set(keys)].slice(0, 60);
+        const CONCURRENCY = 4;
+        let i = 0;
+        const worker = async () => {
+            while (i < unique.length) {
+                const key = unique[i++];
+                try {
+                    const programmes = await this.epg(source, key);
+                    const now = Date.now();
+                    const current = programmes.find((p) => p.start <= now && p.stop > now);
+                    out[key] = current
+                        ? {title: current.title, start: current.start, stop: current.stop}
+                        : null;
+                } catch (_) {
+                    out[key] = null;
+                }
+            }
+        };
+        await Promise.all(Array.from({length: Math.min(CONCURRENCY, unique.length)}, worker));
+        return out;
     }
 }
 

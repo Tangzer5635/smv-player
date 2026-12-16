@@ -236,6 +236,30 @@ textarea.input { min-height: 90px; resize: vertical; }
 .epg-next .title { font-weight: 600; color: var(--muted); }
 .epg .time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .epg .desc { font-size: 13px; color: var(--muted); }
+
+/* « En ce moment » sous le nom d'une chaîne dans la liste */
+.channel .ch-now { display: none; align-items: center; gap: 6px; margin-top: 3px; font-size: 11px; color: var(--muted); }
+.channel.has-now .ch-now { display: flex; }
+.channel .ch-now .now-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel .ch-now .now-bar { flex: none; width: 26px; height: 3px; border-radius: 2px; background: var(--panel-3); overflow: hidden; }
+.channel .ch-now .now-bar > span { display: block; height: 100%; background: var(--accent); }
+.channel.has-now .ch-now:hover { color: var(--text); }
+
+/* Guide détaillé (grille du jour) */
+.guide-list { display: flex; flex-direction: column; }
+.guide-row { display: flex; align-items: flex-start; gap: 14px; padding: 12px 4px; border-bottom: 1px solid var(--line); }
+.guide-row:last-child { border-bottom: 0; }
+.guide-row.past { opacity: .5; }
+.guide-row.live { background: rgba(var(--accent-rgb), .08); border-radius: 10px; }
+.guide-row .g-time { flex: none; width: 54px; font-variant-numeric: tabular-nums; font-weight: 700; font-size: 14px; display: flex; flex-direction: column; }
+.guide-row .g-time .g-to { font-weight: 500; font-size: 11px; color: var(--faint); }
+.guide-row .g-info { flex: 1; min-width: 0; }
+.guide-row .g-title { font-weight: 600; }
+.guide-row .g-desc { font-size: 13px; color: var(--muted); margin-top: 2px; }
+.guide-row .g-remind { flex: none; color: var(--faint); }
+.guide-row .g-remind.on { color: var(--accent); }
+.guide-row .g-remind svg { width: 18px; height: 18px; }
+
 .progress { height: 4px; border-radius: 2px; background: var(--panel-3); overflow: hidden; }
 .progress > div, .progress > span { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
 

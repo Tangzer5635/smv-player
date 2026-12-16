@@ -11,6 +11,7 @@ import {renderSearch} from './views/search.js';
 import {renderDownloads} from './views/downloads.js';
 import {renderSettings} from './views/settings.js';
 import {initOffline, isDownloaded, listDownloads, offlineId, offlineUrl} from './offline.js';
+import {initReminders} from './reminders.js';
 import {openSourceForm} from './views/source-form.js';
 import {loadNotifications, notifState, onNotifications, openNotifications} from './notifications.js';
 
@@ -280,6 +281,7 @@ async function boot() {
     state.user = session.user;
     state.version = session.version;
     await initOffline(); // recense les téléchargements avant d'afficher les vues
+    initReminders();     // réveille les rappels de programmes enregistrés
     renderShell();
     render($('[data-view]'), html`<div class="empty-state"><div class="spinner"></div></div>`);
     try {

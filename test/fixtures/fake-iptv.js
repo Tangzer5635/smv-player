@@ -71,10 +71,14 @@ function startFakeIptv({mediaDir, port = 0, channels = 450} = {}) {
             if (action === 'get_categories' && type === 'series') return json([{id: '20', title: 'FR | SERIES'}]);
             if (action === 'get_short_epg') {
                 const now = Math.floor(Date.now() / 1000);
-                return json([
+                const size = Number(q.get('size')) || 4;
+                const base = [
                     {name: 'Journal', descr: 'Les infos', start_timestamp: now - 600, stop_timestamp: now + 1200},
-                    {name: 'Météo', descr: '', start_timestamp: now + 1200, stop_timestamp: now + 1500},
-                ]);
+                    {name: 'Météo', descr: 'Prévisions', start_timestamp: now + 1200, stop_timestamp: now + 1500},
+                    {name: 'Film du soir', descr: 'Un grand classique', start_timestamp: now + 1500, stop_timestamp: now + 7500},
+                    {name: 'Débat', descr: '', start_timestamp: now + 7500, stop_timestamp: now + 9300},
+                ];
+                return json(base.slice(0, Math.max(2, size)));
             }
             if (action === 'get_ordered_list') {
                 const page = Number(q.get('p')) || 1;

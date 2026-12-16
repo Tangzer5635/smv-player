@@ -342,6 +342,18 @@ test('SMV Player : parcours complet de l\'API', {skip: !media && 'ffmpeg absent'
     await t.test('guide des programmes', async () => {
         const res = await api.get(`/api/sources/${sourceId}/epg?key=live:100`);
         assert.equal(res.data.programmes[0].title, 'Journal');
+        // Mini-grille du jour : plusieurs programmes à venir
+        assert.ok(res.data.programmes.length >= 3, 'plusieurs programmes pour le guide');
+        assert.equal(res.data.programmes[2].title, 'Film du soir');
+    });
+
+    await t.test('guide : « en ce moment » pour plusieurs chaînes', async () => {
+        const res = await api.get(`/api/sources/${sourceId}/epg-now?keys=live:100,live:101,live:107`);
+        assert.equal(res.status, 200, JSON.stringify(res.data));
+        const now = res.data.now;
+        assert.ok('live:100' in now, 'chaîne demandée présente');
+        assert.equal(now['live:100'].title, 'Journal', 'programme en cours renvoyé');
+        assert.ok(now['live:100'].start <= Date.now() && now['live:100'].stop > Date.now(), 'bien en cours');
     });
 
     await t.test('surveillance : vérification manuelle et notification', async () => {

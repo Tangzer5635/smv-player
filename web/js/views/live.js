@@ -1,7 +1,8 @@
 import {api} from '../api.js';
-import {$, formatClock, html, logoImg, normalize, render, renderIncremental} from '../dom.js';
+import {$, esc, formatClock, html, logoImg, modal, normalize, render, renderIncremental, toast} from '../dom.js';
 import {icon} from '../icons.js';
 import {isFavorite, item, noteHistory, prefs, savePrefs, state, subscribe, toggleFavorite} from '../store.js';
+import {hasReminder, onReminders, reminderId, toggleReminder} from '../reminders.js';
 
 const ALL = '__all';
 const FAV = '__fav';
@@ -18,7 +19,7 @@ function channelRow(ch, playingKey) {
     return html`<div class="channel${ch.key === playingKey ? ' playing' : ''}" data-key="${ch.key}" role="button" tabindex="0">
         <span class="num">${ch.number || ''}</span>
         ${logoImg(ch.logo, ch.name)}
-        <span class="info"><span class="name">${ch.name}</span><span class="sub">${ch.group}</span></span>
+        <span class="info"><span class="name">${ch.name}</span><span class="sub">${ch.group}</span><span class="ch-now" data-now></span></span>
         <button class="icon-btn fav${fav ? ' active' : ''}" data-fav="${ch.key}" aria-label="Favori">${icon(fav ? 'starFill' : 'star')}</button>
     </div>`;
 }
@@ -35,6 +36,10 @@ export function renderLive(root, ctx) {
     let filtered = [];
     let list = null;
     let epgTimer = null;
+    const epgNowCache = new Map(); // key → {title,start,stop} | null
+    const epgPending = new Set();
+    let nowScrollTimer = null;
+    let nowRefreshTimer = null;
 
     render(root, html`
         <div class="live idle">
@@ -102,6 +107,7 @@ export function renderLive(root, ctx) {
         const idx = filtered.findIndex((c) => c.key === playingKey);
         if (idx >= 0) list.ensure(idx);
         if (keepScroll) listEl.scrollTop = scroll;
+        scheduleNow();
     }
 
     function markPlaying() {
@@ -142,6 +148,111 @@ export function renderLive(root, ctx) {
         }
     }
 
+    // ── « En ce moment » par chaîne (lignes de la liste) ─────────────────────
+    function fillNow(el) {
+        const slot = el.querySelector('[data-now]');
+        if (!slot) return;
+        const cur = epgNowCache.get(el.dataset.key);
+        if (!cur) {
+            slot.textContent = '';
+            el.classList.remove('has-now');
+            return;
+        }
+        const now = Date.now();
+        const pct = cur.stop > cur.start ? Math.min(100, Math.max(0, ((now - cur.start) / (cur.stop - cur.start)) * 100)) : 0;
+        slot.innerHTML = `<span class="now-bar"><span style="width:${pct.toFixed(0)}%"></span></span><span class="now-t">${esc(cur.title)}</span>`;
+        el.classList.add('has-now');
+    }
+
+    async function refreshVisibleEpg() {
+        if (state.source?.type !== 'stalker') return;
+        const all = [...rows.querySelectorAll('.channel[data-key]')];
+        const need = [];
+        for (const el of all) {
+            const r = el.getBoundingClientRect();
+            const visible = r.bottom > -100 && r.top < (window.innerHeight || 800) + 200;
+            if (!visible) continue;
+            const key = el.dataset.key;
+            if (epgNowCache.has(key)) fillNow(el);
+            else if (!epgPending.has(key)) need.push(key);
+        }
+        if (!need.length) return;
+        const batch = need.slice(0, 24);
+        batch.forEach((k) => epgPending.add(k));
+        try {
+            const {now} = await api.epgNow(state.source.id, batch);
+            for (const k of batch) epgNowCache.set(k, now[k] || null);
+        } catch (_) {
+            batch.forEach((k) => epgPending.delete(k));
+            return;
+        }
+        batch.forEach((k) => epgPending.delete(k));
+        for (const el of rows.querySelectorAll('.channel[data-key]')) {
+            if (batch.includes(el.dataset.key)) fillNow(el);
+        }
+    }
+
+    const scheduleNow = () => {
+        clearTimeout(nowScrollTimer);
+        nowScrollTimer = setTimeout(refreshVisibleEpg, 250);
+    };
+
+    // ── Guide détaillé d'une chaîne (grille du jour + rappels) ────────────────
+    async function openGuide(ch) {
+        if (!ch || state.source?.type !== 'stalker') return;
+        const m = modal({
+            title: `Guide · ${ch.name}`,
+            wide: true,
+            body: html`<div data-guide><div class="row" style="padding:10px"><div class="spinner spinner-sm"></div> Chargement du guide…</div></div>`,
+        });
+        let programmes = [];
+        try {
+            ({programmes} = await api.epg(state.source.id, ch.key));
+        } catch (_) {
+        }
+        if (!m.el.isConnected) return;
+        const draw = () => renderGuide(m.el.querySelector('[data-guide]'), ch, programmes);
+        draw();
+        const off = onReminders(() => {
+            if (m.el.isConnected) draw();
+        });
+        m.closed.then(off);
+        m.el.addEventListener('click', (e) => {
+            const btn = e.target.closest('[data-remind]');
+            if (!btn) return;
+            const start = Number(btn.dataset.remind);
+            const prog = programmes.find((p) => p.start === start);
+            if (!prog) return;
+            const on = toggleReminder({
+                id: reminderId(state.source.id, ch.key, start),
+                sourceId: state.source.id, key: ch.key, channel: ch.name,
+                title: prog.title, start, logo: ch.logo,
+            });
+            toast(on ? `Rappel activé · ${prog.title}` : 'Rappel retiré');
+        });
+    }
+
+    function renderGuide(box, ch, programmes) {
+        if (!programmes.length) {
+            render(box, html`<div class="empty-state" style="min-height:140px">${icon('clock')}
+                <p>Aucun programme disponible pour cette chaîne.</p></div>`);
+            return;
+        }
+        const now = Date.now();
+        render(box, html`<div class="guide-list">${programmes.map((p) => {
+            const live = p.start <= now && p.stop > now;
+            const past = p.stop <= now;
+            const on = hasReminder(reminderId(state.source.id, ch.key, p.start));
+            return html`<div class="guide-row${live ? ' live' : ''}${past ? ' past' : ''}">
+                <div class="g-time">${formatClock(p.start)}<span class="g-to">${formatClock(p.stop)}</span></div>
+                <div class="g-info"><div class="g-title">${p.title}</div>${p.description ? html`<div class="g-desc">${p.description}</div>` : ''}</div>
+                ${live ? html`<span class="badge badge-live">● EN DIRECT</span>`
+                    : past ? ''
+                    : html`<button class="icon-btn g-remind${on ? ' on' : ''}" data-remind="${p.start}" title="${on ? 'Retirer le rappel' : 'Me rappeler'}">${icon('bell')}</button>`}
+            </div>`;
+        })}</div>`);
+    }
+
     function renderInfo() {
         const ch = player.current?.live ? item(player.current.key) : null;
         layout.classList.toggle('idle', !ch);
@@ -158,6 +269,7 @@ export function renderLive(root, ctx) {
                     <h2>${ch.name}</h2>
                     <div class="sub">${ch.number ? `N° ${ch.number} · ` : ''}${ch.group}</div>
                 </div>
+                <button class="icon-btn" data-guide-open="${ch.key}" aria-label="Guide des programmes" title="Guide">${icon('clock')}</button>
                 <button class="icon-btn${fav ? ' active' : ''}" data-fav="${ch.key}" aria-label="Favori">${icon(fav ? 'starFill' : 'star')}</button>
             </div>
             <div class="epg" data-epg hidden></div>`);
@@ -199,6 +311,12 @@ export function renderLive(root, ctx) {
             toggleFavorite(favBtn.dataset.fav);
             return;
         }
+        const guideBtn = e.target.closest('[data-guide-open]');
+        if (guideBtn) {
+            e.stopPropagation();
+            openGuide(item(guideBtn.dataset.guideOpen));
+            return;
+        }
         const groupBtn = e.target.closest('[data-group]');
         if (groupBtn) {
             group = groupBtn.dataset.group;
@@ -209,9 +327,20 @@ export function renderLive(root, ctx) {
             groupBtn.scrollIntoView({block: 'nearest', inline: 'center'});
             return;
         }
+        // Toucher la ligne « en ce moment » ouvre le guide plutôt que de lancer
+        const nowSlot = e.target.closest('.ch-now');
+        if (nowSlot && nowSlot.textContent) {
+            const r = e.target.closest('.channel[data-key]');
+            if (r) {
+                e.stopPropagation();
+                openGuide(item(r.dataset.key));
+                return;
+            }
+        }
         const row = e.target.closest('.channel[data-key]');
         if (row) play(item(row.dataset.key));
     });
+    listEl.addEventListener('scroll', scheduleNow, {passive: true});
     root.addEventListener('keydown', (e) => {
         const row = e.target.closest?.('.channel[data-key]');
         if (row && (e.key === 'Enter' || e.key === ' ')) {
@@ -247,6 +376,17 @@ export function renderLive(root, ctx) {
 
     renderGroups();
     renderRows();
+    // Rafraîchit « en ce moment » régulièrement : avance les barres et renouvelle
+    // le cache (expiré côté serveur au bout de 3 min) pour suivre les changements
+    // de programme.
+    nowRefreshTimer = setInterval(() => {
+        if (Date.now() % (5 * 60 * 1000) < 60 * 1000) {
+            epgNowCache.clear();
+            epgPending.clear();
+        }
+        for (const el of rows.querySelectorAll('.channel.has-now')) fillNow(el);
+        refreshVisibleEpg();
+    }, 60 * 1000);
     if (ctx.pending) {
         play(item(ctx.pending));
     } else if (player.current?.live && item(player.current.key)) {
@@ -276,6 +416,8 @@ export function renderLive(root, ctx) {
 
     return () => {
         clearInterval(epgTimer);
+        clearInterval(nowRefreshTimer);
+        clearTimeout(nowScrollTimer);
         list?.disconnect();
         unsubscribe();
     };
