@@ -413,13 +413,19 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
             playback.stop(description.id);
             throw new HttpError(415, 'Ce format ne peut pas être enregistré hors-ligne');
         }
+        // mp4 compatible : servi tel quel (Content-Length connu → progression en %).
+        // Autre format (MKV/HEVC/AVI) : transcodé en MP4 à la volée pour être
+        // lisible partout, iPhone compris (pas de taille connue → octets reçus).
+        const transcode = description.kind === 'file';
+        const base = description.streamUrl.replace(/\/stream$/, '');
         return {
             success: true,
             title: item.name,
-            streamUrl: description.streamUrl,
-            kind: description.kind,
-            mime: description.kind === 'mp4' ? 'video/mp4' : 'application/octet-stream',
-            playsEverywhere: description.kind === 'mp4',
+            streamUrl: transcode ? `${base}/download.mp4` : description.streamUrl,
+            kind: 'mp4',
+            mime: 'video/mp4',
+            transcode,
+            playsEverywhere: true,
         };
     }, {source: true});
 

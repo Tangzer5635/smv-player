@@ -10,7 +10,10 @@ import {api} from './api.js';
 const DB_NAME = 'smv-offline';
 const STORE = 'downloads';
 const listeners = new Set();
-const active = new Map(); // id → {received, total, controller}
+const active = new Map(); // id → {received, total, controller, meta}
+const queue = [];         // {id, meta, resolve, reject} en attente (traités 1 par 1)
+const queued = new Map(); // id → meta (recherche rapide d'état)
+let workerRunning = false;
 let ready = new Set();    // ids disponibles hors-ligne (cache mémoire)
 
 export function offlineId(sourceId, key) {
@@ -91,6 +94,7 @@ export function downloadState(id) {
         const {received, total} = active.get(id);
         return {status: 'downloading', received, total, ratio: total ? received / total : 0};
     }
+    if (queued.has(id)) return {status: 'queued'};
     return {status: ready.has(id) ? 'done' : 'none'};
 }
 
@@ -101,6 +105,11 @@ export function activeDownloads() {
     }));
 }
 
+// Éléments en file d'attente (pas encore démarrés), dans l'ordre
+export function queuedDownloads() {
+    return queue.map(({id, meta}) => ({id, meta: meta || {}}));
+}
+
 // Récupère le blob d'un élément et renvoie une URL locale (à révoquer après usage)
 export async function offlineUrl(id) {
     const rec = await withStore('readonly', (store) => reqToPromise(store.get(id)));
@@ -108,7 +117,18 @@ export async function offlineUrl(id) {
     return URL.createObjectURL(rec.blob);
 }
 
+// Retire un élément de la file d'attente (sans toucher à ce qui est déjà lancé)
+function dropFromQueue(id) {
+    const i = queue.findIndex((q) => q.id === id);
+    if (i === -1) return false;
+    const [entry] = queue.splice(i, 1);
+    queued.delete(id);
+    entry.resolve(null);
+    return true;
+}
+
 export async function removeDownload(id) {
+    dropFromQueue(id);
     await withStore('readwrite', (store) => reqToPromise(store.delete(id)));
     active.get(id)?.controller.abort();
     active.delete(id);
@@ -116,17 +136,73 @@ export async function removeDownload(id) {
     emit();
 }
 
+// Annule un téléchargement en cours ou en attente
 export function cancelDownload(id) {
+    if (dropFromQueue(id)) {
+        emit();
+        return;
+    }
     active.get(id)?.controller.abort();
 }
 
+// Vide toute la file d'attente et annule le téléchargement en cours
+export function cancelAllDownloads() {
+    while (queue.length) {
+        const entry = queue.pop();
+        queued.delete(entry.id);
+        entry.resolve(null);
+    }
+    for (const a of active.values()) a.controller.abort();
+    emit();
+}
+
 /**
- * Télécharge un film ou un épisode et l'enregistre hors-ligne.
+ * Met un film/épisode en file de téléchargement. Les éléments sont traités un
+ * par un (un seul transcodage/téléchargement actif à la fois : économe en CPU
+ * serveur et en bande passante). Renvoie une promesse résolue avec
+ * l'enregistrement une fois terminé, ou null si doublon/annulation.
  * meta : {sourceId, key, name, logo, series?, duration?}
  */
-export async function downloadItem(meta) {
+export function downloadItem(meta) {
     const id = offlineId(meta.sourceId, meta.key);
-    if (active.has(id) || ready.has(id)) return;
+    if (active.has(id) || ready.has(id) || queued.has(id)) return Promise.resolve(null);
+    return new Promise((resolve, reject) => {
+        queue.push({id, meta, resolve, reject});
+        queued.set(id, meta);
+        emit();
+        pumpQueue();
+    });
+}
+
+// Alias explicite pour l'enfilement en masse (ex. « télécharger la saison »)
+export const enqueueDownload = downloadItem;
+
+// Boucle de traitement : un seul élément à la fois.
+async function pumpQueue() {
+    if (workerRunning) return;
+    workerRunning = true;
+    try {
+        while (queue.length) {
+            const entry = queue.shift();
+            queued.delete(entry.id);
+            emit();
+            try {
+                const rec = await runDownload(entry.meta);
+                entry.resolve(rec);
+            } catch (err) {
+                entry.reject(err);
+            }
+        }
+    } finally {
+        workerRunning = false;
+        emit();
+    }
+}
+
+// Téléchargement effectif d'un élément (après son tour dans la file).
+async function runDownload(meta) {
+    const id = offlineId(meta.sourceId, meta.key);
+    if (ready.has(id)) return null;
     const controller = new AbortController();
     active.set(id, {received: 0, total: 0, controller, meta});
     emit();

@@ -200,6 +200,28 @@ test('SMV Player : parcours complet de l\'API', {skip: !media && 'ffmpeg absent'
         assert.equal(live.status, 400);
     });
 
+    await t.test('téléchargement hors-ligne : MKV/HEVC transcodé en MP4', async () => {
+        // Film MKV/HEVC → transcodage à la volée, lisible partout (iPhone compris)
+        const info = await api.post(`/api/sources/${sourceId}/download`, {key: 'vod:900'});
+        assert.equal(info.status, 200, JSON.stringify(info.data));
+        assert.equal(info.data.kind, 'mp4');
+        assert.equal(info.data.mime, 'video/mp4');
+        assert.equal(info.data.transcode, true, 'MKV/HEVC transcodé');
+        assert.ok(info.data.playsEverywhere, 'lisible partout après transcodage');
+        assert.ok(info.data.streamUrl.endsWith('/download.mp4'), info.data.streamUrl);
+
+        const file = await fetch(smv.url + info.data.streamUrl);
+        assert.equal(file.status, 200);
+        assert.equal(file.headers.get('content-type'), 'video/mp4');
+        // On lit le début du flux et on vérifie la signature MP4 (boîte « ftyp »)
+        const reader = file.body.getReader();
+        const first = (await reader.read()).value;
+        await reader.cancel();
+        assert.ok(first && first.length >= 8, 'des octets MP4 arrivent');
+        const sig = Buffer.from(first.subarray(4, 8)).toString('latin1');
+        assert.equal(sig, 'ftyp', `boîte MP4 attendue, reçu « ${sig} »`);
+    });
+
     await t.test('VOD MP4 : requêtes partielles (avance rapide)', async () => {
         const res = await api.post(`/api/sources/${sourceId}/play`, {key: 'vod:901'});
         assert.equal(res.data.kind, 'mp4');

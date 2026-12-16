@@ -394,6 +394,10 @@ textarea.input { min-height: 90px; resize: vertical; }
 .dl-warn { color: #e5a23d; display: inline-flex; }
 .dl-warn svg { width: 14px; height: 14px; }
 .dl-item.downloading .progress { margin-top: 4px; }
+.dl-item.queued { opacity: 0.75; }
+.dl-item.queued .dl-thumb { color: var(--muted); }
+.dl-item.queued .dl-thumb svg { width: 20px; height: 20px; }
+.dl-season { justify-content: center; }
 
 /* ── Favoris ──────────────────────────────────────────────────────────────── */
 .section-title { display: flex; align-items: center; gap: 10px; margin: 26px 0 12px; font-size: 17px; }

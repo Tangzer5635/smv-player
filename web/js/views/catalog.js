@@ -20,7 +20,10 @@ function paintDownloadButton(btn, meta) {
     const compact = btn.classList.contains('dl-compact');
     btn.dataset.state = st.status;
     btn.classList.toggle('dl-done', st.status === 'done');
-    if (st.status === 'downloading') {
+    if (st.status === 'queued') {
+        btn.innerHTML = compact ? icon('clock') : `${icon('clock')} En attente`;
+        btn.title = 'En file d\'attente — toucher pour annuler';
+    } else if (st.status === 'downloading') {
         const pct = st.total ? Math.round(st.ratio * 100) : 0;
         btn.innerHTML = compact ? `<span class="spinner spinner-sm"></span>` : `<span class="spinner spinner-sm"></span> ${pct}%`;
         btn.title = `Téléchargement… ${pct}% (toucher pour annuler)`;
@@ -40,7 +43,7 @@ function wireDownloadButton(btn, meta) {
     btn.addEventListener('click', async (e) => {
         e.stopPropagation();
         const st = downloadState(id);
-        if (st.status === 'downloading') {
+        if (st.status === 'downloading' || st.status === 'queued') {
             cancelDownload(id);
             return;
         }
@@ -217,6 +220,9 @@ export function openDetail(entry, ctx) {
         render(box, html`
             ${seasons.length > 1 || seasons[0] ? html`<div class="seasons segmented">${seasons.map((s) => html`
                 <button data-season="${s}" class="${s === season ? 'active' : ''}">${s ? `Saison ${s}` : 'Épisodes'}</button>`)}</div>` : ''}
+            ${canDownload && list.length > 1 ? html`<div class="row" style="margin-top:12px">
+                <button class="btn dl-btn dl-season" data-dl-season></button>
+            </div>` : ''}
             <div class="episodes" style="margin-top:12px">${list.map((e) => html`
                 <div class="episode-row">
                     <button class="episode" data-episode="${e.key}">
@@ -240,7 +246,47 @@ export function openDetail(entry, ctx) {
                     }));
                 }
             }
+            const seasonBtn = box.querySelector('[data-dl-season]');
+            if (seasonBtn) epDlOffs.push(wireSeasonButton(seasonBtn, list));
         }
+    }
+
+    // Bouton « Télécharger la saison » : enfile tous les épisodes manquants.
+    function wireSeasonButton(btn, list) {
+        const metas = list.map((e) => ({
+            sourceId: state.source.id, key: e.key, name: episodeName(e),
+            logo: e.logo || entry.logo, series: entry.name,
+        }));
+        const paint = () => {
+            if (!btn.isConnected) return;
+            const done = metas.filter((mt) => downloadState(offlineId(mt.sourceId, mt.key)).status === 'done').length;
+            const busy = metas.some((mt) => ['downloading', 'queued'].includes(downloadState(offlineId(mt.sourceId, mt.key)).status));
+            if (done === metas.length) {
+                btn.innerHTML = `${icon('check')} Saison hors-ligne`;
+                btn.disabled = true;
+            } else {
+                btn.disabled = false;
+                btn.innerHTML = busy
+                    ? `${icon('layers')} Saison en cours… (${done}/${metas.length})`
+                    : `${icon('layers')} Télécharger la saison (${done}/${metas.length})`;
+            }
+        };
+        paint();
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            let added = 0;
+            for (const mt of metas) {
+                const st = downloadState(offlineId(mt.sourceId, mt.key)).status;
+                if (st === 'none') {
+                    downloadItem(mt).then((rec) => {
+                        if (rec) toast(`${mt.name} ✓`, {type: 'ok'});
+                    }).catch((err) => toast(err.message || 'Échec', {type: 'error'}));
+                    added++;
+                }
+            }
+            if (added) toast(`${added} épisode(s) en file d'attente`, {type: 'ok'});
+        });
+        return onOffline(paint);
     }
 
     if (isSeries) {

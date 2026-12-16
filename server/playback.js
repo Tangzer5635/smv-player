@@ -1117,6 +1117,100 @@ class PlaybackManager {
         });
     }
 
+    /**
+     * Transcode à la volée un fichier incompatible (MKV/HEVC/AVI…) en MP4
+     * (H.264 + AAC) et le renvoie directement en téléchargement. Permet de
+     * garder hors-ligne un film lisible partout, y compris sur iPhone.
+     *
+     * Le MP4 est « fragmenté » (frag_keyframe+empty_moov) pour pouvoir être
+     * diffusé sans connaître la taille finale à l'avance : pas d'en-tête
+     * Content-Length, donc la progression côté client se mesure en octets reçus.
+     */
+    async serveDownload(session, req, res) {
+        const ffmpegPath = this.getFfmpegPath();
+        if (!ffmpegPath) {
+            sendText(res, 503, 'ffmpeg indisponible');
+            return;
+        }
+
+        const input = `${this.getInternalBase()}/s/${session.id}/stream?ffmpeg=1`;
+        const args = [
+            '-hide_banner', '-nostdin', '-nostats', '-loglevel', 'error',
+            '-fflags', '+genpts+discardcorrupt',
+            '-probesize', '10000000', '-analyzeduration', '10000000',
+            '-rw_timeout', '20000000',
+            '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '4',
+            '-i', input,
+            '-map', '0:v:0?', '-map', '0:a:0?', '-sn', '-dn',
+        ];
+        if (H264_ENCODER === 'libx264') {
+            args.push('-c:v', 'libx264', '-preset', X264_PRESET, '-crf', '23',
+                '-maxrate', '8000k', '-bufsize', '16000k', '-profile:v', 'high', '-level', '4.1');
+        } else {
+            args.push('-c:v', H264_ENCODER, '-b:v', '8000k');
+        }
+        args.push(
+            '-vf', 'scale=\'min(1920,iw)\':-2', '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac', '-b:a', '160k', '-ac', '2',
+            '-movflags', '+frag_keyframe+empty_moov+default_base_moof',
+            '-f', 'mp4', 'pipe:1',
+        );
+
+        console.log(`⬇️🎞️ ffmpeg download [${session.id.slice(0, 6)}] ${H264_ENCODER} → mp4`);
+        const proc = spawn(ffmpegPath, args, {stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true});
+        let stderr = '';
+        let headersSent = false;
+        let done = false;
+
+        const cleanup = () => {
+            if (done) return;
+            done = true;
+            try { proc.kill('SIGKILL'); } catch (_) {}
+        };
+
+        proc.stderr.setEncoding('utf8');
+        proc.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-8000); });
+
+        proc.stdout.on('data', (chunk) => {
+            if (!headersSent) {
+                headersSent = true;
+                res.writeHead(200, {
+                    'Content-Type': 'video/mp4',
+                    'Access-Control-Allow-Origin': '*',
+                    'Cache-Control': 'no-cache',
+                });
+            }
+            session.bytes += chunk.length;
+            if (!res.write(chunk)) proc.stdout.pause();
+        });
+        res.on('drain', () => proc.stdout.resume());
+
+        proc.stdout.on('end', () => {
+            if (!done) { done = true; }
+            if (!headersSent) {
+                sendText(res, 502, `Transcodage impossible${stderr ? ` : ${stderr.trim().slice(-300)}` : ''}`);
+            } else {
+                res.end();
+            }
+        });
+
+        proc.on('error', (err) => {
+            stderr += `\n${err.message}`;
+            if (!headersSent) sendText(res, 502, `ffmpeg : ${err.message}`);
+            else { try { res.end(); } catch (_) {} }
+            cleanup();
+        });
+        proc.on('exit', (code) => {
+            if (code && !done) console.warn(`⚠️ ffmpeg download terminé (code ${code}): ${stderr.trim().slice(-300)}`);
+        });
+
+        // Le client a fermé l'onglet / annulé : on tue ffmpeg pour ne pas
+        // transcoder dans le vide (coûteux en CPU).
+        const onClose = () => cleanup();
+        req.on('close', onClose);
+        res.on('close', onClose);
+    }
+
     async handle(req, res, id, rest, query) {
         const session = this.sessions.get(id);
         if (!session) {
@@ -1154,6 +1248,11 @@ class PlaybackManager {
 
         if (rest.startsWith('hls/')) {
             await this.serveHls(session, req, res, rest.slice(4));
+            return;
+        }
+
+        if (rest === 'download.mp4') {
+            await this.serveDownload(session, req, res);
             return;
         }
 
