@@ -23,6 +23,7 @@ const paths = {
     cc: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M9 10a2 2 0 0 0-2 2 2 2 0 0 0 2 2M16 10a2 2 0 0 0-2 2 2 2 0 0 0 2 2"/>',
     audio: '<path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a9 9 0 0 1 0 14"/>',
     airplay: '<path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1"/><path d="m12 15 5 6H7z"/>',
+    cast: '<path d="M2 16a3 3 0 0 1 3 3M2 12a7 7 0 0 1 7 7M2 8a11 11 0 0 1 11 11"/><path d="M2 4h18a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
     back: '<path d="m15 18-6-6 6-6"/>',
     chevronDown: '<path d="m6 9 6 6 6-6"/>',

@@ -2,6 +2,7 @@ import {api} from './api.js';
 import {icon} from './icons.js';
 import {esc, formatDuration, imgUrl, toast} from './dom.js';
 import {prefs, savePrefs} from './store.js';
+import {castDeviceName, castMedia, castState, castSupported, initCast, isConnected, onCastState, stopCast} from './cast.js';
 
 /*
  * Lecteur vidéo
@@ -29,6 +30,7 @@ export class Player {
         this.el.innerHTML = `
             <video playsinline webkit-playsinline x-webkit-airplay="allow" preload="none"></video>
             <div class="player-msg" data-msg></div>
+            <div class="cast-overlay" data-cast-overlay hidden>${icon('cast')}<div class="cast-dev" data-cast-dev></div><button class="btn btn-sm" data-act="cast">Arrêter la diffusion</button></div>
             <button class="player-tap" data-act="tap" hidden aria-label="Lecture">${icon('play')}</button>
             <div class="player-ui">
                 <div class="player-top">
@@ -56,6 +58,7 @@ export class Player {
                             <button class="icon-btn" data-act="tracks" title="Pistes audio & sous-titres" hidden>${icon('cc')}</button>
                             <div class="player-menu" data-tracks-menu hidden></div>
                         </div>
+                        <button class="icon-btn" data-act="cast" title="Diffuser sur un téléviseur" hidden>${icon('cast')}</button>
                         <button class="icon-btn" data-act="airplay" title="AirPlay" hidden>${icon('airplay')}</button>
                         <button class="icon-btn" data-act="vlc" title="Ouvrir dans VLC">${icon('external')}</button>
                         <button class="icon-btn" data-act="pip" title="Image dans l'image">${icon('pip')}</button>
@@ -91,6 +94,26 @@ export class Player {
         this.bindEvents();
         this.setMessage('idle');
         this.updateMuteIcon();
+
+        // Diffusion (Chromecast) : charge le SDK et suit l'état des appareils
+        initCast();
+        this.updateCastButton(castState());
+        onCastState((s) => this.updateCastButton(s));
+    }
+
+    updateCastButton(s) {
+        const btn = this.el.querySelector('[data-act="cast"]');
+        if (!btn) return;
+        btn.hidden = !castSupported() || s === 'none';
+        btn.classList.toggle('active', s === 'connected');
+        btn.dataset.state = s;
+        const overlay = this.el.querySelector('[data-cast-overlay]');
+        const connected = s === 'connected';
+        this.el.classList.toggle('is-casting', connected);
+        if (overlay) {
+            overlay.hidden = !connected;
+            if (connected) this.el.querySelector('[data-cast-dev]').textContent = `Diffusion sur ${castDeviceName()}`;
+        }
     }
 
     on(name, fn) {
@@ -313,6 +336,9 @@ export class Player {
                 break;
             case 'tracks':
                 this.toggleTracksMenu();
+                break;
+            case 'cast':
+                this.toggleCast();
                 break;
             case 'airplay':
                 v.webkitShowPlaybackTargetPicker?.();
@@ -679,6 +705,48 @@ export class Player {
         this.setState('error');
         this.setMessage('error', message);
         this.handlers.error?.(message);
+    }
+
+    // ── Diffusion vers un téléviseur (Chromecast) ────────────────────────────
+    // URL publique du flux à diffuser (le téléviseur la récupère sans cookie).
+    castMediaInfo() {
+        const pb = this.playback;
+        if (!pb || pb.offline) return null;
+        const live = !!this.current?.live;
+        // HLS pour le direct et les flux transcodés (compatible Chromecast),
+        // sinon le MP4 progressif tel quel.
+        const useHls = (live || pb.transcodeRequired || pb.kind !== 'mp4') && pb.hlsUrl;
+        const path = useHls ? pb.hlsUrl : pb.streamUrl;
+        if (!path) return null;
+        return {
+            url: new URL(path, location.href).href,
+            mime: useHls ? 'application/x-mpegurl' : 'video/mp4',
+            title: this.current?.title || 'SMV Player',
+            subtitle: this.current?.subtitle || '',
+            live,
+            currentTime: live ? 0 : (this.video.currentTime || 0),
+        };
+    }
+
+    async toggleCast() {
+        if (isConnected()) {
+            stopCast();
+            toast('Diffusion arrêtée');
+            return;
+        }
+        const info = this.castMediaInfo();
+        if (!info) {
+            toast('Rien à diffuser pour le moment', {type: 'error'});
+            return;
+        }
+        try {
+            this.video.pause();
+            const device = await castMedia(info);
+            toast(`Diffusion sur ${device} ▶`, {type: 'ok'});
+        } catch (err) {
+            if (err?.code === 'cancel' || /cancel/i.test(err?.message || '')) return; // sélecteur fermé
+            toast(err?.message || 'Diffusion impossible', {type: 'error'});
+        }
     }
 
     // ── Pistes audio & sous-titres ───────────────────────────────────────────

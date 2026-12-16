@@ -314,6 +314,17 @@ textarea.input { min-height: 90px; resize: vertical; }
 .player[data-state="idle"] .player-msg { background: radial-gradient(circle at center, rgba(var(--accent-rgb), .12), #000 70%); }
 .player-msg svg { width: 40px; height: 40px; color: var(--faint); }
 .player-msg .msg-error { color: #ffb3bb; max-width: 520px; font-size: 14px; }
+
+/* Diffusion en cours (Chromecast) : voile sur la vidéo locale */
+.cast-overlay {
+    position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; padding: 20px; text-align: center; color: #fff;
+    background: radial-gradient(circle at center, rgba(var(--accent-rgb), .18), #000 72%);
+}
+.cast-overlay svg { width: 54px; height: 54px; color: var(--accent); }
+.cast-overlay .cast-dev { font-size: 16px; font-weight: 650; }
+.player.is-casting video { opacity: .25; }
+.player.is-casting [data-act="cast"] { color: var(--accent); }
 .player-tap {
     position: absolute; left: 50%; top: 50%; z-index: 4; transform: translate(-50%, -50%);
     width: 76px; height: 76px; border-radius: 50%; border: 0; background: var(--accent); color: #fff;
