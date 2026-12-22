@@ -3,6 +3,7 @@ import {$, confirmDialog, esc, formatClock, html, logoImg, modal, normalize, ren
 import {icon} from '../icons.js';
 import {isFavorite, item, noteHistory, prefs, savePrefs, state, subscribe, toggleFavorite} from '../store.js';
 import {hasReminder, onReminders, reminderId, toggleReminder} from '../reminders.js';
+import {openMosaic} from '../mosaic.js';
 
 const ALL = '__all';
 const FAV = '__fav';
@@ -40,6 +41,7 @@ export function renderLive(root, ctx) {
     const epgPending = new Set();
     let nowScrollTimer = null;
     let nowRefreshTimer = null;
+    let mosaicClose = null;
 
     render(root, html`
         <div class="live idle">
@@ -48,6 +50,7 @@ export function renderLive(root, ctx) {
                 <div class="live-list-head">
                     <div class="chips" data-chips></div>
                     <label class="search">${icon('search')}<input class="input" type="search" placeholder="Rechercher une chaîne" data-search autocomplete="off"></label>
+                    <button class="icon-btn mosaic-btn" data-mosaic aria-label="Mosaïque multi-chaînes" title="Mosaïque multi-chaînes">${icon('grid')}</button>
                 </div>
                 <div data-rows></div>
             </section>
@@ -334,7 +337,33 @@ export function renderLive(root, ctx) {
         }
     }
 
+    function openMosaicView() {
+        const picks = filtered.filter((c) => c.key);
+        if (!picks.length) {
+            toast('Aucune chaîne à afficher');
+            return;
+        }
+        // Libère la lecture simple en cours : ses tuiles rouvriront les connexions.
+        player.stop();
+        mosaicClose = openMosaic({
+            channels: picks,
+            sourceId: state.source.id,
+            onPick: (key) => {
+                const ch = item(key);
+                if (ch) play(ch);
+            },
+            onClose: () => {
+                mosaicClose = null;
+            },
+        });
+    }
+
     root.addEventListener('click', (e) => {
+        if (e.target.closest('[data-mosaic]')) {
+            e.stopPropagation();
+            openMosaicView();
+            return;
+        }
         const recBtn = e.target.closest('[data-record]');
         if (recBtn) {
             e.stopPropagation();
@@ -454,6 +483,7 @@ export function renderLive(root, ctx) {
         clearInterval(epgTimer);
         clearInterval(nowRefreshTimer);
         clearTimeout(nowScrollTimer);
+        mosaicClose?.();
         list?.disconnect();
         unsubscribe();
     };

@@ -3,7 +3,7 @@
  * ou sur un réseau lent. Toujours « réseau d'abord » : une mise à jour du serveur
  * est prise en compte immédiatement. L'API et les flux ne sont jamais mis en cache.
  */
-const CACHE = 'smv-shell-v17';
+const CACHE = 'smv-shell-v18';
 const SHELL = [
     '/',
     '/css/app.css',
@@ -17,6 +17,7 @@ const SHELL = [
     '/js/offline.js',
     '/js/reminders.js',
     '/js/cast.js',
+    '/js/mosaic.js',
     '/js/views/auth.js',
     '/js/views/downloads.js',
     '/js/views/recordings.js',
