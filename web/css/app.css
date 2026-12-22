@@ -740,3 +740,35 @@ body.mosaic-open { overflow: hidden; }
 @media (max-width: 640px) {
     .mo-grid { grid-template-columns: repeat(min(var(--mo-cols, 2), 2), 1fr); }
 }
+
+/* Mosaïque : sélection des chaînes */
+.mo-tile.empty { display: flex; align-items: center; justify-content: center; border-style: dashed; }
+.mo-add {
+    display: inline-flex; flex-direction: column; align-items: center; gap: 6px;
+    background: none; border: 0; color: var(--muted); font-size: 12px; cursor: pointer; padding: 10px;
+}
+.mo-add svg { width: 26px; height: 26px; }
+.mo-add:hover { color: #fff; }
+.mo-edit {
+    position: absolute; top: 6px; right: 6px; z-index: 2;
+    width: 30px; height: 30px; border-radius: 8px; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: rgba(0,0,0,.55); color: #fff; border: 1px solid rgba(255,255,255,.18); cursor: pointer;
+    opacity: 0; transition: opacity .15s;
+}
+.mo-tile:hover .mo-edit, .mo-tile:focus-within .mo-edit { opacity: 1; }
+.mo-edit svg { width: 16px; height: 16px; }
+.mo-tile.failed .mo-edit { opacity: 1; }
+@media (hover: none) { .mo-edit { opacity: 1; } }
+
+.pick-list { max-height: min(60vh, 460px); overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.pick-row {
+    display: flex; align-items: center; gap: 10px; width: 100%;
+    padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--text);
+    cursor: pointer; text-align: left; font-size: 14px;
+}
+.pick-row:hover { background: rgba(var(--accent-rgb), .12); }
+.pick-row.active { background: rgba(var(--accent-rgb), .18); }
+.pick-row img, .pick-row .pick-logo { width: 40px; height: 28px; object-fit: contain; border-radius: 4px; background: #0b0b0f; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+.pick-row .pick-name { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pick-row svg { width: 18px; height: 18px; flex: 0 0 auto; color: var(--accent); }
