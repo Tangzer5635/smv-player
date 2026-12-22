@@ -399,10 +399,18 @@ test('SMV Player : parcours complet de l\'API', {skip: !media && 'ffmpeg absent'
         assert.equal(part.headers.get('content-length'), '100');
         assert.match(part.headers.get('content-range'), /^bytes 0-99\//);
 
-        // Téléchargement : pièce jointe nommée
+        // Téléchargement : pièce jointe nommée, fichier complet SANS Range
+        // (annoncer Accept-Ranges sur un mp4 en pièce jointe fait télécharger
+        // iPhone en double). Range n'est servi que pour la lecture.
         const dl = await fetch(`${smv.url}/api/recordings/${rec.id}/download`, {headers: {Cookie: api.cookie}});
+        assert.equal(dl.status, 200);
         assert.match(dl.headers.get('content-disposition') || '', /attachment.*Mon direct/);
+        assert.equal(dl.headers.get('accept-ranges'), null, 'pas d\'Accept-Ranges sur le téléchargement');
+        assert.equal(dl.headers.get('content-length'), String(done.bytes), 'fichier complet');
+        const rng = await fetch(`${smv.url}/api/recordings/${rec.id}/download`, {headers: {Cookie: api.cookie, Range: 'bytes=0-99'}});
+        assert.equal(rng.status, 200, 'le téléchargement ignore Range (pas de 206)');
         await dl.arrayBuffer();
+        await rng.arrayBuffer();
 
         // Un autre compte ne voit pas / n'accède pas à l'enregistrement
         const mallory = client(smv.url);
