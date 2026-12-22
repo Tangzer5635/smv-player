@@ -111,6 +111,14 @@ export const api = {
     downloadInfo: (id, key) => request('POST', `/api/sources/${enc(id)}/download`, {key}),
     stopPlay: (id) => request('DELETE', `/api/play/${enc(id)}`).catch(() => null),
 
+    // Enregistrement du direct (DVR)
+    record: (id, body) => request('POST', `/api/sources/${enc(id)}/record`, body),
+    recordings: () => request('GET', '/api/recordings'),
+    stopRecording: (recId) => request('POST', `/api/recordings/${enc(recId)}/stop`, {}),
+    removeRecording: (recId) => request('DELETE', `/api/recordings/${enc(recId)}`),
+    recordingStreamUrl: (recId) => `/api/recordings/${enc(recId)}/stream`,
+    recordingDownloadUrl: (recId) => `/api/recordings/${enc(recId)}/download`,
+
     // Notifications / surveillance des sources
     notifications: () => request('GET', '/api/notifications'),
     markNotificationsRead: (ids) => request('POST', '/api/notifications/read', {ids: ids || null}),

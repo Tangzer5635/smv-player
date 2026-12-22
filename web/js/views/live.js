@@ -1,5 +1,5 @@
 import {api} from '../api.js';
-import {$, esc, formatClock, html, logoImg, modal, normalize, render, renderIncremental, toast} from '../dom.js';
+import {$, confirmDialog, esc, formatClock, html, logoImg, modal, normalize, render, renderIncremental, toast} from '../dom.js';
 import {icon} from '../icons.js';
 import {isFavorite, item, noteHistory, prefs, savePrefs, state, subscribe, toggleFavorite} from '../store.js';
 import {hasReminder, onReminders, reminderId, toggleReminder} from '../reminders.js';
@@ -276,6 +276,7 @@ export function renderLive(root, ctx) {
                     <h2>${ch.name}</h2>
                     <div class="sub">${ch.number ? `N° ${ch.number} · ` : ''}${ch.group}</div>
                 </div>
+                <button class="icon-btn rec-btn" data-record="${ch.key}" aria-label="Enregistrer cette chaîne" title="Enregistrer">${icon('record')}</button>
                 <button class="icon-btn" data-guide-open="${ch.key}" aria-label="Guide des programmes" title="Guide">${icon('clock')}</button>
                 <button class="icon-btn${fav ? ' active' : ''}" data-fav="${ch.key}" aria-label="Favori">${icon(fav ? 'starFill' : 'star')}</button>
             </div>
@@ -311,7 +312,35 @@ export function renderLive(root, ctx) {
     player.on('next', () => zap(1));
     player.on('close', null);
 
+    async function toggleRecord(key, btn) {
+        const ch = item(key);
+        try {
+            const res = await api.record(state.source.id, {key, title: ch?.name});
+            if (res.already) {
+                const ok = await confirmDialog(
+                    `« ${ch?.name || 'Cette chaîne'} » est déjà en cours d'enregistrement. L'arrêter ?`,
+                    {confirmLabel: 'Arrêter', danger: true});
+                if (ok) {
+                    await api.stopRecording(res.recording.id);
+                    toast('Enregistrement arrêté');
+                    btn?.classList.remove('active');
+                }
+                return;
+            }
+            btn?.classList.add('active');
+            toast('Enregistrement démarré — à retrouver dans « Enregistrements »');
+        } catch (err) {
+            toast(err.data?.error || err.message || 'Enregistrement impossible', {type: 'error'});
+        }
+    }
+
     root.addEventListener('click', (e) => {
+        const recBtn = e.target.closest('[data-record]');
+        if (recBtn) {
+            e.stopPropagation();
+            toggleRecord(recBtn.dataset.record, recBtn);
+            return;
+        }
         const favBtn = e.target.closest('[data-fav]');
         if (favBtn) {
             e.stopPropagation();

@@ -676,3 +676,18 @@ textarea.input { min-height: 90px; resize: vertical; }
 .notif-time { color: var(--muted); font-size: 11px; margin-top: 4px; }
 .notif-foot { display: flex; justify-content: flex-end; }
 .btn-sm { padding: 6px 10px; font-size: 13px; }
+
+/* ── Enregistrement du direct (DVR) ──────────────────────────────────────── */
+.rec-btn.active { color: var(--danger); }
+.rec-btn.active svg circle:last-child { animation: recPulse 1.4s ease-in-out infinite; }
+@keyframes recPulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+
+.dl-item.recording .dl-name { color: var(--text); }
+.dl-item.failed .dl-name { color: var(--danger); }
+.rec-dot {
+    width: 14px; height: 14px; border-radius: 50%;
+    background: var(--danger); display: inline-block;
+    box-shadow: 0 0 0 0 rgba(var(--accent-rgb), 0);
+    animation: recPulse 1.4s ease-in-out infinite;
+}
+.dl-item a.icon-btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }

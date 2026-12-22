@@ -12,6 +12,7 @@ const {SettingsStore} = require('./settings');
 const {SourceStore} = require('./sources');
 const {JobManager} = require('./jobs');
 const {PlaybackManager} = require('./playback');
+const {RecordingStore} = require('./recordings');
 const {NotificationStore} = require('./notifications');
 const {SourceMonitor} = require('./monitor');
 const {serveImage} = require('./images');
@@ -105,6 +106,12 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
         tmpRoot: path.join(os.tmpdir(), 'smv-player-hls', String(process.pid)),
     });
     const startedAt = Date.now();
+
+    const recordings = new RecordingStore({
+        dir: path.join(dataDir, 'recordings'),
+        playback,
+        getFfmpegPath: () => ffmpegPath,
+    });
 
     const notifications = new NotificationStore(dataDir, {publicUrl});
     const monitor = new SourceMonitor({sources, auth, settings, notifications});
@@ -384,6 +391,53 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
 
     route('DELETE', '/api/play/:id', (c) => ({success: playback.stop(c.params.id)}));
 
+    // ── Enregistrement du direct (DVR) ────────────────────────────────────────
+    route('POST', '/api/sources/:id/record', async (c) => {
+        const {key, title, durationMinutes} = await c.body();
+        const k = String(key || '');
+        if (!k.startsWith('live:')) throw new HttpError(400, 'Seules les chaînes en direct peuvent être enregistrées');
+        const owner = ownerKey(c.user);
+        const already = recordings.activeForKey(owner, k);
+        if (already) return {success: true, recording: already, already: true};
+        let resolved;
+        try {
+            resolved = await sources.resolveStream(c.source, k);
+        } catch (err) {
+            throw new HttpError(502, err.message);
+        }
+        const {item, url, fallbackUrls, headers} = resolved;
+        const session = playback.create({
+            url, fallbackUrls, headers, contentType: 'live', quality: 'source',
+            meta: {
+                title: item.name, source: c.source.name, client: c.ctx.ip,
+                device: deviceLabel(c.req.headers['user-agent']),
+                owner, user: c.user.username, recording: true,
+            },
+        });
+        let rec;
+        try {
+            rec = recordings.start({
+                sessionId: session.id, title: title || item.name, channel: item.name,
+                sourceId: c.source.id, key: k, owner, user: c.user.username,
+                durationMinutes: Number(durationMinutes) || null,
+            });
+        } catch (err) {
+            playback.stop(session.id);
+            throw new HttpError(429, err.message);
+        }
+        return {success: true, recording: rec};
+    }, {source: true});
+
+    route('GET', '/api/recordings', (c) => ({recordings: recordings.list(ownerKey(c.user))}));
+    route('POST', '/api/recordings/:id/stop', (c) => ({success: recordings.stop(c.params.id, ownerKey(c.user))}));
+    route('DELETE', '/api/recordings/:id', (c) => ({success: recordings.remove(c.params.id, ownerKey(c.user))}));
+    route('GET', '/api/recordings/:id/stream', (c) => {
+        recordings.serve(c.params.id, ownerKey(c.user), c.req, c.res, {download: false});
+    });
+    route('GET', '/api/recordings/:id/download', (c) => {
+        recordings.serve(c.params.id, ownerKey(c.user), c.req, c.res, {download: true});
+    });
+
     // Téléchargement hors-ligne : résout le fichier (films, épisodes) et renvoie
     // une URL de flux que le client enregistre dans le navigateur. Le direct et
     // les playlists ne sont pas téléchargeables.
@@ -612,6 +666,7 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
     }
 
     function shutdown() {
+        recordings.stopAll();
         playback.stopAll();
         sources.flush();
         jobs.stop();
@@ -619,7 +674,7 @@ function createApp({dataDir, version = '0.0.0', trustProxy = false, publicUrl = 
         notifications.save();
     }
 
-    return {handle, shutdown, auth, settings, sources, playback, notifications, monitor, ffmpegPath};
+    return {handle, shutdown, auth, settings, sources, playback, recordings, notifications, monitor, ffmpegPath};
 }
 
 module.exports = {createApp, deviceLabel};
