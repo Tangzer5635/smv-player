@@ -47,6 +47,7 @@ const paths = {
     offline: '<path d="M12 3v12M8 11l4 4 4-4"/><path d="M4 21h16"/><path d="M3 3l18 18"/>',
     record: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none"/>',
     stop: '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
+    grid: '<rect x="3" y="3" width="8" height="8" rx="1.2"/><rect x="13" y="3" width="8" height="8" rx="1.2"/><rect x="3" y="13" width="8" height="8" rx="1.2"/><rect x="13" y="13" width="8" height="8" rx="1.2"/>',
 };
 
 export function icon(name, extraClass = '') {
