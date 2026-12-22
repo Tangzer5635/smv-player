@@ -9,6 +9,7 @@ import {renderCatalog} from './views/catalog.js';
 import {renderFavorites} from './views/favorites.js';
 import {renderSearch} from './views/search.js';
 import {renderDownloads} from './views/downloads.js';
+import {renderRecordings} from './views/recordings.js';
 import {renderSettings} from './views/settings.js';
 import {initOffline, isDownloaded, listDownloads, offlineId, offlineUrl} from './offline.js';
 import {initReminders} from './reminders.js';
@@ -25,6 +26,7 @@ const ROUTES = {
     recherche: {title: 'Recherche', icon: 'search'},
     favoris: {title: 'Favoris', icon: 'star'},
     telechargements: {title: 'Téléchargements', icon: 'download'},
+    enregistrements: {title: 'Enregistrements', icon: 'record'},
     reglages: {title: 'Réglages', icon: 'sliders'},
 };
 
@@ -152,6 +154,10 @@ function renderView() {
         cleanup = renderDownloads(container, ctx); // disponible même hors-ligne
         return;
     }
+    if (name === 'enregistrements') {
+        cleanup = renderRecordings(container, ctx);
+        return;
+    }
     if (!state.library) {
         cleanup = emptyLibrary(container, {onAdd: () => openSourceForm()});
         return;
@@ -217,8 +223,10 @@ async function startTheater(target) {
         ...target,
         sourceId,
         live: false,
-        offline: !!offlineSrc,
-        src: offlineSrc || undefined,
+        // offline = lecture d'une URL directe (copie hors-ligne ou enregistrement
+        // DVR servi par le serveur), sans créer de session de lecture.
+        offline: !!offlineSrc || !!target.directSrc,
+        src: offlineSrc || target.directSrc || undefined,
         resumeAt: target.resumeAt ?? resumeAt(target.key) ?? 0,
     });
 }

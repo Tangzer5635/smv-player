@@ -356,6 +356,69 @@ test('SMV Player : parcours complet de l\'API', {skip: !media && 'ffmpeg absent'
         assert.ok(now['live:100'].start <= Date.now() && now['live:100'].stop > Date.now(), 'bien en cours');
     });
 
+    await t.test('DVR : enregistrer le direct, lire (Range) et supprimer', async () => {
+        const start = await api.post(`/api/sources/${sourceId}/record`, {key: 'live:100', title: 'Mon direct'});
+        assert.equal(start.status, 200, JSON.stringify(start.data));
+        const rec = start.data.recording;
+        assert.equal(rec.status, 'recording');
+        assert.equal(rec.title, 'Mon direct');
+
+        // Le direct ne peut être enregistré que si c'est bien une chaîne en direct
+        const bad = await api.post(`/api/sources/${sourceId}/record`, {key: 'vod:902'});
+        assert.equal(bad.status, 400);
+
+        // Laisse ffmpeg capturer quelques secondes du flux (fixture rebouclée)
+        await new Promise((r) => setTimeout(r, 2500));
+        const stop = await api.post(`/api/recordings/${rec.id}/stop`, {});
+        assert.equal(stop.data.success, true);
+
+        // Attend la finalisation (sortie de ffmpeg + réécriture de l'index)
+        let done = null;
+        for (let i = 0; i < 60; i++) {
+            const list = await api.get('/api/recordings');
+            done = list.data.recordings.find((r) => r.id === rec.id);
+            if (done && done.status !== 'recording') break;
+            await new Promise((r) => setTimeout(r, 200));
+        }
+        assert.ok(done, 'enregistrement présent dans la liste');
+        assert.equal(done.status, 'done', done.error || 'statut inattendu');
+        assert.ok(done.playable, 'lisible');
+        assert.ok(done.bytes > 64 * 1024, `fichier non vide (${done.bytes} o)`);
+
+        // Lecture complète : MP4 lisible nativement
+        const full = await fetch(`${smv.url}/api/recordings/${rec.id}/stream`, {headers: {Cookie: api.cookie}});
+        assert.equal(full.status, 200);
+        assert.equal(full.headers.get('content-type'), 'video/mp4');
+        assert.equal(full.headers.get('accept-ranges'), 'bytes');
+        const buf = Buffer.from(await full.arrayBuffer());
+        assert.ok(buf.slice(4, 8).toString() === 'ftyp', 'boîte MP4 ftyp présente');
+
+        // Requête Range : 206 partiel
+        const part = await fetch(`${smv.url}/api/recordings/${rec.id}/stream`, {headers: {Cookie: api.cookie, Range: 'bytes=0-99'}});
+        assert.equal(part.status, 206);
+        assert.equal(part.headers.get('content-length'), '100');
+        assert.match(part.headers.get('content-range'), /^bytes 0-99\//);
+
+        // Téléchargement : pièce jointe nommée
+        const dl = await fetch(`${smv.url}/api/recordings/${rec.id}/download`, {headers: {Cookie: api.cookie}});
+        assert.match(dl.headers.get('content-disposition') || '', /attachment.*Mon direct/);
+        await dl.arrayBuffer();
+
+        // Un autre compte ne voit pas / n'accède pas à l'enregistrement
+        const mallory = client(smv.url);
+        await mallory.post('/api/register', {username: 'mallory-dvr', password: 'motdepasse'});
+        const theirs = await mallory.get('/api/recordings');
+        assert.ok(!theirs.data.recordings.some((r) => r.id === rec.id), 'invisible pour autrui');
+        const steal = await fetch(`${smv.url}/api/recordings/${rec.id}/stream`, {headers: {Cookie: mallory.cookie}});
+        assert.equal(steal.status, 404, 'inaccessible pour autrui');
+
+        // Suppression
+        const del = await api.del(`/api/recordings/${rec.id}`);
+        assert.equal(del.data.success, true);
+        const after = await api.get('/api/recordings');
+        assert.ok(!after.data.recordings.some((r) => r.id === rec.id), 'retiré de la liste');
+    });
+
     await t.test('surveillance : vérification manuelle et notification', async () => {
         const started = await api.post('/api/monitor/run', {});
         assert.equal(started.status, 200, JSON.stringify(started.data));
