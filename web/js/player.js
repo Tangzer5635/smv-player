@@ -268,6 +268,11 @@ export class Player {
         }
         if (!document.pictureInPictureEnabled && !v.webkitSupportsPresentationMode) {
             this.el.querySelector('[data-act="pip"]').hidden = true;
+        } else {
+            // Bascule automatiquement en fenêtre flottante quand on quitte l'app
+            // (verrouillage, changement d'app) : la lecture continue par-dessus.
+            v.autoPictureInPicture = true;
+            v.setAttribute('autopictureinpicture', '');
         }
     }
 
