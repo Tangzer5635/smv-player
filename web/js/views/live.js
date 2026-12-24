@@ -338,15 +338,15 @@ export function renderLive(root, ctx) {
     }
 
     function openMosaicView() {
-        const picks = filtered.filter((c) => c.key);
-        if (!picks.length) {
+        if (!live.length) {
             toast('Aucune chaîne à afficher');
             return;
         }
         // Libère la lecture simple en cours : ses tuiles rouvriront les connexions.
         player.stop();
         mosaicClose = openMosaic({
-            channels: picks,
+            allChannels: live,
+            defaultKeys: filtered.map((c) => c.key),
             sourceId: state.source.id,
             onPick: (key) => {
                 const ch = item(key);
