@@ -272,13 +272,26 @@ class RecordingStore {
         const total = stat.size;
         const headers = {
             'Content-Type': 'video/mp4',
-            'Accept-Ranges': 'bytes',
             'Cache-Control': 'private, max-age=3600',
         };
         if (download) {
+            // Téléchargement : fichier complet d'un seul tenant, sans Range.
+            // Annoncer Accept-Ranges sur un video/mp4 en pièce jointe pousse iOS à
+            // ouvrir une 2ᵉ requête (étagée) en plus du téléchargement, d'où un
+            // « téléchargement en double ». La lecture (serve sans download) garde
+            // le Range pour permettre le défilement.
             const safe = (r.title || 'enregistrement').replace(/[^\w\-. ]+/g, '_').slice(0, 80);
             headers['Content-Disposition'] = `attachment; filename="${safe}.mp4"`;
+            headers['Content-Length'] = total;
+            res.writeHead(200, headers);
+            if (req.method === 'HEAD') {
+                res.end();
+                return;
+            }
+            fs.createReadStream(r.file).pipe(res);
+            return;
         }
+        headers['Accept-Ranges'] = 'bytes';
         const range = req.headers.range;
         const m = range && /bytes=(\d*)-(\d*)/.exec(range);
         if (m && (m[1] || m[2])) {

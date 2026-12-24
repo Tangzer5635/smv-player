@@ -42,7 +42,7 @@ function doneRow(r) {
             <span class="dl-thumb">${icon(failed ? 'alert' : 'tv')}</span>
             <span class="dl-info"><span class="dl-name">${r.title}</span><span class="dl-sub">${sub}</span></span>
         </div>`}
-        ${r.playable ? html`<a class="icon-btn" href="${api.recordingDownloadUrl(r.id)}" download aria-label="Télécharger">${icon('download')}</a>` : ''}
+        ${r.playable ? html`<a class="icon-btn" href="${api.recordingDownloadUrl(r.id)}" download data-download="${r.id}" aria-label="Télécharger">${icon('download')}</a>` : ''}
         <button class="icon-btn" data-remove="${r.id}" aria-label="Supprimer">${icon('trash')}</button>
     </div>`;
 }
@@ -84,7 +84,20 @@ export function renderRecordings(root, ctx) {
         </div>`);
     }
 
+    let lastDownload = 0;
     root.addEventListener('click', async (e) => {
+        // Téléchargement : un seul par appui. Sur iPhone, un même tap peut
+        // déclencher deux clics ; on ignore le second pour éviter le doublon.
+        const dlLink = e.target.closest('[data-download]');
+        if (dlLink) {
+            const now = Date.now();
+            if (now - lastDownload < 1500) {
+                e.preventDefault();
+                return;
+            }
+            lastDownload = now;
+            return; // on laisse le navigateur lancer ce téléchargement
+        }
         const stopBtn = e.target.closest('[data-stop]');
         if (stopBtn) {
             stopBtn.disabled = true;
